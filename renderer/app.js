@@ -4251,7 +4251,7 @@ function openClipModal(clip) {
   if (!audio.paused) audio.pause();
   activeClipUrl = clip.url || `https://www.youtube.com/watch?v=${clip.videoId}`;
   document.getElementById("clipModalTitle").textContent = clip.title || "Клип";
-  document.getElementById("clipIframe").src = `https://www.youtube.com/embed/${encodeURIComponent(clip.videoId)}?autoplay=1&rel=0`;
+  document.getElementById("clipIframe").src = `https://www.youtube.com/embed/${encodeURIComponent(clip.videoId)}?autoplay=1&rel=0&modestbranding=1`;
   document.getElementById("clipModal").classList.remove("hidden");
 }
 function closeClipModal() {

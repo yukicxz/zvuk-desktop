@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, dialog, nativeImage, shell } = require("electron");
+const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, dialog, nativeImage, shell, session } = require("electron");
 const path = require("path");
 const { spawn } = require("child_process");
 const http = require("http");
@@ -392,6 +392,23 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
+    // Fix YouTube Embed Error 153 / 152-4 on Electron file:// origin:
+    // YouTube requires a valid non-YouTube HTTP Referer on /embed/* requests (not empty, not file://, and not youtube.com itself).
+    try {
+      session.defaultSession.webRequest.onBeforeSendHeaders(
+        { urls: ["https://*.youtube.com/embed/*", "https://*.youtube-nocookie.com/embed/*"] },
+        (details, callback) => {
+          const hdrs = { ...details.requestHeaders };
+          const ref = hdrs.Referer || hdrs.referer || "";
+          if (!ref || ref.startsWith("file:") || ref.includes("youtube.com") || ref.includes("youtube-nocookie.com")) {
+            delete hdrs.referer;
+            hdrs.Referer = `http://127.0.0.1:${BACKEND_PORT}/`;
+          }
+          callback({ requestHeaders: hdrs });
+        }
+      );
+    } catch (e) {}
+
     const cfg = loadConfigFile();
     if (typeof cfg.minimizeToTray === "boolean") minimizeToTray = cfg.minimizeToTray;
     if (typeof cfg.discordRpc === "boolean") rpcEnabled = cfg.discordRpc;
