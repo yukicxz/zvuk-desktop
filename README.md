@@ -12,7 +12,7 @@
 
 Минималистичный плеер с «Силой Звука», FLAC HiFi, 10-полосным эквалайзером, Discord Rich Presence, синхронизированными текстами песен, свайп-лентой фрагментов, YouTube-клипами, встроенным локальным ИИ без консолей и фоновыми автообновлениями.
 
-[⬇ Скачать для Windows (.exe)](https://github.com/yukicxz/zvuk-desktop/releases/latest) · [📖 Патчноут v1.0.1](RELEASE_NOTES.md) · [🐛 Сообщить о баге](https://github.com/yukicxz/zvuk-desktop/issues)
+[⬇ Скачать для Windows (.exe)](https://github.com/yukicxz/zvuk-desktop/releases/latest) · [📖 Патчноут v1.0.2](RELEASE_NOTES.md) · [🐛 Сообщить о баге](https://github.com/yukicxz/zvuk-desktop/issues)
 
 </div>
 
@@ -54,7 +54,7 @@
 
 ### Windows (рекомендуется — без установки Python и Node.js)
 1. Перейди на страницу [**Releases**](https://github.com/yukicxz/zvuk-desktop/releases/latest).
-2. Скачай **`Zvuk-Desktop-Setup-1.0.1.exe`** и запусти установщик.
+2. Скачай **`Zvuk-Desktop-Setup-1.0.2.exe`** и запусти установщик.
 3. Открой **Звук Desktop** с рабочего стола или из меню «Пуск».
 
 ### Из исходников (Windows / macOS / Linux)

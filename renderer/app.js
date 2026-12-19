@@ -4716,10 +4716,16 @@ document.addEventListener("keydown", (e) => {
   if (e.code === "Space") {
     e.preventDefault();
     togglePlayPause();
-  } else if (e.code === "Escape" && state.nowPlayingOpen) {
-    setNowPlayingOpen(false);
-  } else if (e.code === "Escape" && state.selectedTrackIds.size) {
-    clearSelection();
+  } else if (e.code === "Escape") {
+    const settingsModal = document.getElementById("settingsModal");
+    if (settingsModal && !settingsModal.classList.contains("hidden")) {
+      stopOllamaPolling();
+      settingsModal.classList.add("hidden");
+    } else if (state.nowPlayingOpen) {
+      setNowPlayingOpen(false);
+    } else if (state.selectedTrackIds.size) {
+      clearSelection();
+    }
   } else if (e.code === "ArrowRight" && audio.duration) {
     audio.currentTime = Math.min(audio.duration, audio.currentTime + 5);
     syncLyricsHighlight(true);
@@ -4963,10 +4969,24 @@ document.getElementById("setCrossfade").addEventListener("input", (e) => {
 document.getElementById("btnOpenDiscordDev").addEventListener("click", () => {
   window.zvukApp.openExternal("https://discord.com/developers/applications");
 });
-document.getElementById("closeSettingsModal").addEventListener("click", () => {
+function closeSettingsModal() {
   stopOllamaPolling();
   document.getElementById("settingsModal").classList.add("hidden");
-});
+}
+document.getElementById("closeSettingsModal").addEventListener("click", closeSettingsModal);
+{
+  const settingsBackdrop = document.getElementById("settingsModal");
+  let settingsMouseDownOnBackdrop = false;
+  settingsBackdrop.addEventListener("mousedown", (e) => {
+    settingsMouseDownOnBackdrop = (e.target === settingsBackdrop);
+  });
+  settingsBackdrop.addEventListener("click", (e) => {
+    if (e.target === settingsBackdrop && settingsMouseDownOnBackdrop) {
+      closeSettingsModal();
+    }
+    settingsMouseDownOnBackdrop = false;
+  });
+}
 document.getElementById("btnLogoutSettings").addEventListener("click", doLogout);
 document.getElementById("saveSettingsBtn").addEventListener("click", async () => {
   const payload = {
