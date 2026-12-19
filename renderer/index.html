@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Звук</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Splash Screen -->
+  <div class="splash-screen" id="splashScreen">
+    <div class="splash-orb"></div>
+    <div class="splash-brand">ЗВУК</div>
+    <div style="font-size:11px;color:var(--text-dim);letter-spacing:1px;margin-top:-10px;">by 666:ユキ</div>
+    <div class="splash-sub" id="splashSub">Подключаюсь к твоей медиатеке...</div>
+    <div class="splash-bar"><div class="splash-bar-fill"></div></div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Custom Frameless Titlebar -->
+    <header class="titlebar">
+      <div class="titlebar-left">
+        <div class="brand" id="brandHome">
+          <span class="brand-dot"></span>
+          <div class="brand-stack">
+            <span class="brand-name">ЗВУК</span>
+            <span class="brand-credit">by 666:ユキ</span>
+          </div>
+        </div>
+        <div class="nav-arrows">
+          <button class="icon-btn" id="btnBack" title="Назад">‹</button>
+          <button class="icon-btn" id="btnForward" title="Вперёд">›</button>
+        </div>
+      </div>
+
+      <div class="titlebar-search" style="position:relative;">
+        <span class="search-ico">⌕</span>
+        <input type="text" id="globalSearch" placeholder="Трек, исполнитель, альбом..." autocomplete="off" />
+        <div class="quick-search-drop hidden" id="quickSearchDrop"></div>
+      </div>
+
+      <div class="titlebar-right">
+        <span class="discord-dot" id="discordDot" title="Discord Rich Presence"></span>
+        <button class="user-pill" id="userPill" title="Открыть профиль">...</button>
+        <button class="icon-btn" id="btnSettings" title="Настройки">⚙</button>
+        <button class="win-btn" id="btnMin" title="Свернуть">—</button>
+        <button class="win-btn" id="btnMax" title="Развернуть">□</button>
+        <button class="win-btn win-close" id="btnClose" title="Свернуть в трей">✕</button>
+      </div>
+    </header>
+
+    <!-- Main Body -->
+    <div class="workspace">
+      <!-- Sidebar -->
+      <aside class="sidebar">
+        <nav class="nav-section">
+          <button class="nav-item active" data-view="home">
+            <span class="nav-ico wave-ico">◉</span><span>Главная</span>
+          </button>
+          <button class="nav-item" data-view="recommendations">
+            <span class="nav-ico">✦</span><span>Рекомендации</span>
+          </button>
+          <button class="nav-item" data-view="feed">
+            <span class="nav-ico">❖</span><span>Лента</span>
+          </button>
+          <button class="nav-item" data-view="search">
+            <span class="nav-ico">⌕</span><span>Поиск</span>
+          </button>
+          <button class="nav-item" data-view="collection">
+            <span class="nav-ico">◫</span><span>Коллекция</span>
+          </button>
+          <button class="nav-item" data-view="likes">
+            <span class="nav-ico heart-ico">♥</span>
+            <span>Любимое</span>
+            <span class="nav-badge" id="likesCountBadge">0</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-divider"></div>
+
+        <div class="playlists-header">
+          <span>МОИ ПЛЕЙЛИСТЫ</span>
+          <button class="icon-btn small" id="btnNewPlaylist" title="Создать плейлист">+</button>
+        </div>
+        <div class="sidebar-playlists" id="sidebarPlaylists"></div>
+      </aside>
+
+      <!-- Main Content View -->
+      <main class="content" id="mainContent">
+        <div class="loading-state">Загрузка твоей медиатеки...</div>
+      </main>
+
+      <!-- Right Drawer (Queue / Synced Lyrics) -->
+      <aside class="right-drawer hidden" id="rightDrawer">
+        <div class="drawer-header">
+          <div class="drawer-tabs">
+            <button class="drawer-tab active" data-drawer="queue">Очередь</button>
+            <button class="drawer-tab" data-drawer="lyrics">Текст</button>
+          </div>
+          <div style="display:flex;gap:4px;">
+            <button class="icon-btn small" id="btnExpandNowPlaying" title="На весь экран">⤢</button>
+            <button class="icon-btn small" id="btnCloseDrawer" title="Закрыть">✕</button>
+          </div>
+        </div>
+        <div class="drawer-body" id="drawerBody"></div>
+      </aside>
+    </div>
+
+    <!-- Bottom Player Bar -->
+    <footer class="player-bar">
+      <div class="seek-wrap" id="seekWrap">
+        <div class="seek-bg">
+          <div class="seek-fill" id="seekFill"></div>
+        </div>
+      </div>
+
+      <div class="player-inner">
+        <div class="player-track">
+          <div class="player-cover" id="playerCover" title="Открыть экран «Сейчас играет» и текст"></div>
+          <div class="player-meta">
+            <div class="player-title" id="playerTitle">Ничего не играет</div>
+            <div class="player-artist" id="playerArtist">Запусти Силу Звука или выбери трек</div>
+          </div>
+          <button class="icon-btn heart-btn" id="playerLikeBtn" title="Нравится">♡</button>
+          <button class="icon-btn" id="playerCopyBtn" title="Скопировать «Артист — Трек»">⧉</button>
+          <button class="icon-btn" id="playerTrackWaveBtn" title="Волна по этому треку">◉</button>
+          <button class="icon-btn" id="playerMoreBtn" title="Ещё действия (скачать, скрыть, в плейлист)">⋯</button>
+        </div>
+
+        <div class="player-controls">
+          <button class="ctrl-btn" id="btnShuffle" title="Перемешать">⇄</button>
+          <button class="ctrl-btn" id="btnPrev" title="Предыдущий">⏮</button>
+          <button class="play-btn" id="btnPlayPause" title="Играть / Пауза">▶</button>
+          <button class="ctrl-btn" id="btnNext" title="Следующий">⏭</button>
+          <button class="ctrl-btn" id="btnRepeat" title="Повтор">↻</button>
+        </div>
+
+        <div class="player-right">
+          <span class="time-display" id="timeDisplay">0:00 / 0:00</span>
+          <button class="quality-pill" id="btnQuality" title="Качество звука">FLAC</button>
+          <button class="quality-pill eq-pill" id="btnEq" title="10-полосный эквалайзер">EQ</button>
+          <button class="quality-pill eq-pill" id="btnDjMode" title="DJ-сет: бесшовные переходы в середину следующего трека">DJ</button>
+          <button class="ctrl-btn" id="btnFullPlayer" title="Экран текста и караоке">♫</button>
+          <button class="ctrl-btn" id="btnQueue" title="Очередь и текст">≡</button>
+          <div class="volume-wrap">
+            <button class="ctrl-btn" id="btnMute" title="Звук">🔊</button>
+            <input type="range" id="volumeSlider" min="0" max="1" step="0.01" value="0.85" />
+          </div>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Fullscreen Now Playing + Animated Karaoke Lyrics Overlay (Zvuk Mobile Style!) -->
+  <div class="now-playing-overlay hidden" id="nowPlayingOverlay">
+    <div class="np-bg" id="npBg"></div>
+    <div class="np-top">
+      <div class="np-badge" id="npSourceBadge">Сила Звука</div>
+      <div class="np-tabs">
+        <button class="np-tab active" id="npTabLyrics" data-nptab="lyrics">Текст</button>
+        <button class="np-tab" id="npTabQueue" data-nptab="queue">Очередь</button>
+        <button class="np-tab" id="npTabInfo" data-nptab="info">Об артисте</button>
+      </div>
+      <button class="icon-btn" id="closeNowPlaying" title="Свернуть">✕</button>
+    </div>
+    <div class="np-body" id="npBody">
+      <div class="np-left">
+        <div class="np-cover" id="npCover" title="Нажми, чтобы переключить вид по центру"></div>
+        <div class="np-title-row">
+          <div class="np-title" id="npTitle">—</div>
+          <button class="icon-btn small" id="npCopyBtn" title="Скопировать «Артист — Трек»">⧉</button>
+          <button class="icon-btn small" id="npMoreBtn" title="Ещё действия (скачать, скрыть, в плейлист)">⋯</button>
+        </div>
+        <div class="np-artist" id="npArtist">—</div>
+      </div>
+      <div class="np-right" id="npRight">
+        <div class="np-lyrics-scroll" id="npLyricsContainer">
+          <div class="loading-state">Загружаю текст...</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Equalizer Modal -->
+  <div class="modal-backdrop hidden" id="eqModal">
+    <div class="modal-card eq-modal">
+      <div class="modal-head">
+        <h3>Эквалайзер (10 полос)</h3>
+        <div style="display:flex;align-items:center;gap:12px;">
+          <label class="toggle-row" style="margin:0;">
+            <input type="checkbox" id="eqEnabledToggle" />
+            <span>Вкл</span>
+          </label>
+          <button class="icon-btn small" id="closeEqModal">✕</button>
+        </div>
+      </div>
+      <div class="eq-presets" id="eqPresetsBar"></div>
+      <div class="eq-preamp-row">
+        <span>Preamp</span>
+        <input type="range" id="eqPreampSlider" min="-15" max="6" step="0.5" value="-12" />
+        <span class="eq-val" id="eqPreampVal">-12 dB</span>
+      </div>
+      <div class="eq-sliders" id="eqSliders"></div>
+    </div>
+  </div>
+
+  <!-- Sleep Timer Modal -->
+  <div class="modal-backdrop hidden" id="sleepModal">
+    <div class="modal-card small-modal">
+      <div class="modal-head">
+        <h3>Таймер сна</h3>
+        <button class="icon-btn small" id="closeSleepModal">✕</button>
+      </div>
+      <div class="modal-list" id="sleepModalList">
+        <button class="modal-list-item" data-sleep="0">Выключить таймер</button>
+        <button class="modal-list-item" data-sleep="end">До конца текущего трека</button>
+        <button class="modal-list-item" data-sleep="15">Через 15 минут</button>
+        <button class="modal-list-item" data-sleep="30">Через 30 минут</button>
+        <button class="modal-list-item" data-sleep="45">Через 45 минут</button>
+        <button class="modal-list-item" data-sleep="60">Через 60 минут</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add to Playlist Modal -->
+  <div class="modal-backdrop hidden" id="addModal">
+    <div class="modal-card small-modal">
+      <div class="modal-head">
+        <h3>Добавить в плейлист</h3>
+        <button class="icon-btn small" id="closeAddModal">✕</button>
+      </div>
+      <div class="modal-list" id="addModalList"></div>
+    </div>
+  </div>
+
+  <!-- New Playlist Modal -->
+  <div class="modal-backdrop hidden" id="createModal">
+    <div class="modal-card small-modal">
+      <div class="modal-head">
+        <h3>Новый плейлист</h3>
+        <button class="icon-btn small" id="closeCreateModal">✕</button>
+      </div>
+      <div class="modal-form">
+        <input type="text" id="newPlaylistName" placeholder="Название плейлиста..." />
+        <button class="primary-btn" id="confirmCreatePlaylist">Создать</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Настройки Звук Desktop</h3>
+        <button class="icon-btn small" id="closeSettingsModal">✕</button>
+      </div>
+      <div class="modal-form">
+        <label class="field-label">Токен авторизации Звука (`auth`)</label>
+        <input type="password" id="setToken" placeholder="Вставь токен..." />
+
+        <label class="field-label">Тема оформления</label>
+        <div class="wave-chips" id="setThemeChips">
+          <button type="button" class="chip active" data-set-theme="dark">Тёмная (по умолчанию)</button>
+          <button type="button" class="chip" data-set-theme="light">Светлая</button>
+        </div>
+
+        <label class="field-label">Качество аудио</label>
+        <div class="wave-chips" id="setQualityChips">
+          <button type="button" class="chip" data-set-qual="mid">MID (128)</button>
+          <button type="button" class="chip" data-set-qual="high">HIGH (320)</button>
+          <button type="button" class="chip active" data-set-qual="flac">FLAC (HiFi)</button>
+        </div>
+
+        <div class="settings-box">
+          <label class="toggle-row">
+            <input type="checkbox" id="setDiscordRpc" />
+            <span>Discord Rich Presence («Слушает Звук»)</span>
+          </label>
+          <div class="rpc-status-line" id="rpcStatusLine">Статус: проверка...</div>
+          <label class="field-label">Discord Application ID</label>
+          <div style="display:flex;gap:8px;">
+            <input type="text" id="setDiscordClientId" placeholder="Например: 1234567890123456789" style="flex:1;" />
+            <button class="secondary-btn" id="btnOpenDiscordDev" type="button" style="padding:8px 12px;">Создать ID</button>
+          </div>
+          <div class="field-hint">
+            1) Нажми «Создать ID» -> New Application -> назови <b>Звук</b>.<br/>
+            2) Скопируй <b>Application ID</b>, вставь сюда и нажми Сохранить!
+          </div>
+        </div>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="setMinimizeTray" />
+          <span>Сворачивать в трей при нажатии на крестик</span>
+        </label>
+
+        <div class="settings-box" style="flex-direction:row;align-items:center;justify-content:space-between;">
+          <div>
+            <div style="font-size:13.5px;font-weight:600;">Таймер сна</div>
+            <div class="field-hint" id="sleepStatusHint">Выключен</div>
+          </div>
+          <button class="secondary-btn" id="btnSleepTimer" type="button" style="padding:7px 14px;">☾ Настроить</button>
+        </div>
+
+        <div class="settings-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <span style="font-size:13.5px;font-weight:600;">Crossfade (плавный переход между треками)</span>
+            <span class="eq-val" id="setCrossfadeVal">Выкл</span>
+          </div>
+          <input type="range" id="setCrossfade" min="0" max="10" step="1" value="0" style="width:100%;accent-color:var(--accent);cursor:pointer;" />
+          <div class="field-hint">Плавно сводит конец текущего трека с началом следующего (0–10 сек), как в Spotify.</div>
+        </div>
+
+        <div class="settings-box">
+          <div style="font-size:13.5px;font-weight:600;">ИИ-помощник (факты, нейро-волна, сортировка по вайбу)</div>
+          <div class="wave-chips" id="setAiChips">
+            <button type="button" class="chip" data-set-ai="builtin">Встроенный</button>
+            <button type="button" class="chip active" data-set-ai="ollama">Локальная ИИ (встроенная)</button>
+            <button type="button" class="chip" data-set-ai="openai">LM Studio / API</button>
+            <button type="button" class="chip" data-set-ai="gemini">Gemini (облако)</button>
+          </div>
+          <div id="aiExtraFields" style="display:flex;flex-direction:column;gap:8px;">
+            <div id="ollamaManager" class="ollama-mgr">
+              <div class="ollama-mgr-head">
+                <span id="ollamaStatusBadge" style="font-size:12.5px;font-weight:600;color:var(--text-dim);">Проверяю локальный ИИ...</span>
+                <button class="secondary-btn hidden" id="btnInstallOllama" type="button" style="padding:5px 12px;font-size:12px;">⬇ Установить Ollama</button>
+              </div>
+              <div class="ollama-prog hidden" id="ollamaProgWrap">
+                <div class="ollama-prog-text">
+                  <span id="ollamaProgLabel">Скачиваю...</span>
+                  <span id="ollamaProgPct">0%</span>
+                </div>
+                <div class="ollama-prog-bar"><div class="ollama-prog-fill" id="ollamaProgFill"></div></div>
+              </div>
+              <div class="ollama-models-list" id="ollamaModelsList"></div>
+            </div>
+            <div style="display:flex;gap:8px;" id="aiUrlModelRow">
+              <input type="text" id="setLlmUrl" placeholder="URL (напр. http://127.0.0.1:11434)" style="flex:1;" />
+              <input type="text" id="setLlmModel" placeholder="Модель (напр. qwen2.5:3b)" style="flex:1;" />
+            </div>
+            <input type="password" id="setAiApiKey" placeholder="API ключ (только для облака / Gemini)" />
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button class="secondary-btn" id="btnTestAi" type="button" style="padding:6px 14px;font-size:12.5px;">Проверить ИИ</button>
+              <span class="field-hint" id="aiTestResult" style="margin:0;"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span style="font-size:13.5px;font-weight:600;">Обновления приложения (GitHub)</span>
+            <span class="chip" id="appVersionBadge" style="padding:2px 9px;font-size:11.5px;cursor:default;">v1.0.0</span>
+          </div>
+          <input type="text" id="setGithubRepo" placeholder="GitHub репозиторий (например: yukicxz/zvuk-desktop)" />
+          <label class="toggle-row" style="margin:0;">
+            <input type="checkbox" id="setAutoDownloadUpd" checked />
+            <span>Автоматически загружать обновления в фоне</span>
+          </label>
+          <div class="ollama-prog hidden" id="updSetProgWrap">
+            <div class="ollama-prog-text">
+              <span id="updSetProgLabel">Загрузка обновления...</span>
+              <span id="updSetProgPct">0%</span>
+            </div>
+            <div class="ollama-prog-bar"><div class="ollama-prog-fill" id="updSetProgFill"></div></div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button class="secondary-btn" id="btnCheckUpdate" type="button" style="padding:6px 14px;font-size:12.5px;">↻ Проверить обновления</button>
+            <button class="primary-btn hidden" id="btnDownloadUpdate" type="button" style="padding:6px 14px;font-size:12.5px;">⬇ Скачать</button>
+            <button class="primary-btn hidden" id="btnApplyUpdate" type="button" style="padding:6px 14px;font-size:12.5px;">✦ Установить и перезапустить</button>
+          </div>
+          <div class="field-hint" id="updateStatusText" style="margin:0;">Укажи GitHub-репозиторий для автоматических обновлений</div>
+        </div>
+
+        <div style="display:flex;gap:8px;margin-top:4px;">
+          <button class="primary-btn" id="saveSettingsBtn" style="flex:1;">Сохранить</button>
+          <button class="secondary-btn danger-btn" id="btnLogoutSettings" type="button">Выйти</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Background Update Pill -->
+  <div class="update-banner hidden" id="updateBanner">
+    <div class="update-banner-head">
+      <div style="min-width:0;flex:1;">
+        <div class="update-banner-title" id="updBannerTitle">Доступно обновление</div>
+        <div class="update-banner-sub" id="updBannerSub">Проверка...</div>
+      </div>
+      <button class="icon-btn small" id="updBannerClose" title="Скрыть">✕</button>
+    </div>
+    <div class="ollama-prog-bar hidden" id="updBannerBarWrap" style="margin:8px 0;">
+      <div class="ollama-prog-fill" id="updBannerBarFill"></div>
+    </div>
+    <div class="update-banner-actions">
+      <button class="primary-btn hidden" id="updBannerDownload" style="padding:6px 14px;font-size:12px;">⬇ Скачать</button>
+      <button class="primary-btn hidden" id="updBannerInstall" style="padding:6px 14px;font-size:12px;">✦ Установить</button>
+      <button class="secondary-btn hidden" id="updBannerRelease" style="padding:6px 12px;font-size:12px;">Что нового ↗</button>
+    </div>
+  </div>
+
+  <!-- Multi-select Floating Action Bar -->
+  <div class="bulk-bar hidden" id="bulkBar">
+    <span class="bulk-count" id="bulkCount">Выбрано: 0</span>
+    <button class="secondary-btn" id="bulkAddBtn">+ В плейлист</button>
+    <button class="secondary-btn danger-btn hidden" id="bulkRemoveBtn">✕ Удалить из плейлиста</button>
+    <button class="icon-btn small" id="bulkClearBtn" title="Снять выделение">✕</button>
+  </div>
+
+  <!-- YouTube Clip Player Modal -->
+  <div class="modal-backdrop hidden" id="clipModal">
+    <div class="modal-card" style="width:760px;max-width:94vw;">
+      <div class="modal-head">
+        <h3 id="clipModalTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-right:10px;">Клип</h3>
+        <div style="display:flex;gap:8px;align-items:center;flex-shrink:0;">
+          <button class="secondary-btn" id="btnOpenClipExt" style="padding:5px 12px;font-size:12px;">Открыть в браузере ↗</button>
+          <button class="icon-btn small" id="closeClipModal">✕</button>
+        </div>
+      </div>
+      <div style="position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:14px;overflow:hidden;">
+        <iframe id="clipIframe" style="width:100%;height:100%;border:none;" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Trailer / Fragment Preview Popup (does NOT overwrite main queue!) -->
+  <div class="trailer-popup hidden" id="trailerPopup">
+    <div class="trailer-head">
+      <div class="trailer-cover" id="trailerCover"></div>
+      <div class="trailer-head-meta">
+        <div class="trailer-kicker">Трейлер · фрагмент</div>
+        <div class="trailer-title" id="trailerTitle">—</div>
+      </div>
+      <button class="play-btn" id="trailerPlayPauseBtn" style="width:38px;height:38px;font-size:15px;">⏸</button>
+      <button class="icon-btn small" id="trailerCloseBtn" title="Закрыть и вернуться к музыке">✕</button>
+    </div>
+    <div class="trailer-range-box">
+      <div class="trailer-range-labels">
+        <span id="trailerRangeText">Фрагмент: 0:00 — 0:15</span>
+        <span id="trailerTotalText">из 0:00</span>
+      </div>
+      <div class="trailer-bar">
+        <div class="trailer-bar-seg" id="trailerBarSeg"></div>
+        <div class="trailer-bar-playhead" id="trailerBarPlayhead"></div>
+      </div>
+    </div>
+    <div class="trailer-list" id="trailerList"></div>
+    <div class="trailer-foot">
+      <button class="secondary-btn" id="trailerPlayFullBtn" style="width:100%;">▶ Слушать полностью</button>
+    </div>
+  </div>
+
+  <!-- Track Right-Click Context Menu -->
+  <div class="ctx-menu hidden" id="ctxMenu"></div>
+
+  <div class="toast hidden" id="toast"></div>
+  <audio id="audioEl" crossorigin="anonymous" preload="auto"></audio>
+  <audio id="audioEl2" crossorigin="anonymous" preload="auto"></audio>
+  <audio id="trailerAudioEl" crossorigin="anonymous" preload="auto"></audio>
+  <script src="app.js"></script>
+</body>
+</html>

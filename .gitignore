@@ -1,0 +1,24 @@
+# User data & credentials (NEVER commit personal tokens!)
+data/config.json
+data/downloads.json
+data/covers.json
+data/models/
+data/covers/
+data/downloads/
+data/updates/
+downloads/
+
+# Build outputs
+dist/
+dist-backend/
+build/
+*.spec
+backend/zvuk_pkg/bin/
+
+# Dependencies & caches
+node_modules/
+__pycache__/
+*.py[cod]
+*.log
+.DS_Store
+Thumbs.db

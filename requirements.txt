@@ -1,0 +1,7 @@
+# Core dependencies (zvuk_pkg is bundled in backend/zvuk_pkg)
+requests>=2.31.0
+
+# Optional: in-process local GGUF AI (zero console windows, no Ollama required)
+# Install prebuilt CPU wheel on Windows/Linux/macOS:
+# pip install --only-binary=:all: llama-cpp-python==0.3.2 --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+llama-cpp-python>=0.3.2; python_version < "3.14"
