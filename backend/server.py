@@ -1707,6 +1707,60 @@ def bg_download_update():
         UPDATE_STATE.update({"state": "error", "error": f"Ошибка загрузки: {e}"})
 
 
+def fetch_github_release_web(repo):
+    """Rate-limit-free fallback via github.com/releases/latest + expanded_assets (avoids 60/hr API 403)."""
+    import html as _html
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    req = urllib.request.Request(f"https://github.com/{repo}/releases/latest", headers={"User-Agent": ua})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        final_url = r.geturl()
+        page_html = r.read().decode("utf-8", "ignore")
+    if "/releases/tag/" not in final_url:
+        return None
+    raw_tag = urllib.parse.unquote(final_url.rsplit("/releases/tag/", 1)[-1].split("?")[0].split("#")[0]).strip()
+    if not raw_tag:
+        return None
+    title = raw_tag
+    m_title = re.search(r'<h1[^>]*class="[^"]*d-inline[^"]*"[^>]*>(.*?)</h1>', page_html, re.S)
+    if m_title:
+        title = _html.unescape(re.sub(r"<[^>]+>", "", m_title.group(1))).strip() or raw_tag
+    body_text = ""
+    m_body = re.search(r'<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>(.*?)</div>', page_html, re.S)
+    if m_body:
+        raw_body = re.sub(r"<li[^>]*>", "\n• ", m_body.group(1))
+        raw_body = re.sub(r"<(p|br|h[1-6]|div)[^>]*>", "\n", raw_body)
+        body_text = _html.unescape(re.sub(r"<[^>]+>", "", raw_body))
+        body_text = re.sub(r"\n{3,}", "\n\n", body_text).strip()
+
+    assets = []
+    try:
+        ea_url = f"https://github.com/{repo}/releases/expanded_assets/{urllib.parse.quote(raw_tag)}"
+        req2 = urllib.request.Request(ea_url, headers={"User-Agent": ua, "X-Requested-With": "XMLHttpRequest"})
+        with urllib.request.urlopen(req2, timeout=10) as r2:
+            ea_html = r2.read().decode("utf-8", "ignore")
+        seen = set()
+        for rel_href in re.findall(r'href="(/[^/]+/[^/]+/releases/download/[^"]+)"', ea_html):
+            if rel_href in seen:
+                continue
+            seen.add(rel_href)
+            fname = urllib.parse.unquote(rel_href.rsplit("/", 1)[-1])
+            assets.append({
+                "name": fname,
+                "browser_download_url": f"https://github.com{rel_href}",
+            })
+    except Exception:
+        pass
+
+    return {
+        "tag_name": raw_tag,
+        "name": title,
+        "body": body_text[:1500],
+        "html_url": final_url,
+        "assets": assets,
+        "zipball_url": f"https://github.com/{repo}/archive/refs/tags/{urllib.parse.quote(raw_tag)}.zip",
+    }
+
+
 def check_github_update(auto_download=False, repo_override=""):
     repo = (repo_override or "").strip() or get_update_repo()
     if repo:
@@ -1723,13 +1777,38 @@ def check_github_update(auto_download=False, repo_override=""):
 
     UPDATE_STATE.update({"state": "checking", "error": ""})
     try:
-        api_url = f"https://api.github.com/repos/{repo}/releases/latest"
-        req = urllib.request.Request(api_url, headers={"User-Agent": f"ZvukDesktop/{APP_VERSION}", "Accept": "application/vnd.github+json"})
-        with urllib.request.urlopen(req, timeout=10) as r:
-            rel = json.loads(r.read().decode("utf-8"))
+        rel = None
+        api_err = None
+        try:
+            api_url = f"https://api.github.com/repos/{repo}/releases/latest"
+            req = urllib.request.Request(api_url, headers={"User-Agent": f"ZvukDesktop/{APP_VERSION}", "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                rel = json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as he:
+            if he.code == 404:
+                UPDATE_STATE.update({"state": "up_to_date", "latestVersion": APP_VERSION, "error": "Релизов пока нет в репозитории"})
+                return dict(UPDATE_STATE)
+            api_err = he
+        except Exception as e:
+            api_err = e
+
+        if rel is None:
+            try:
+                rel = fetch_github_release_web(repo)
+            except Exception as web_err:
+                if isinstance(api_err, urllib.error.HTTPError):
+                    UPDATE_STATE.update({"state": "error", "error": f"GitHub HTTP {api_err.code}"})
+                else:
+                    UPDATE_STATE.update({"state": "error", "error": f"Не удалось проверить: {web_err}"})
+                return dict(UPDATE_STATE)
+
+        if not rel:
+            UPDATE_STATE.update({"state": "up_to_date", "latestVersion": APP_VERSION, "error": ""})
+            return dict(UPDATE_STATE)
+
         tag = str(rel.get("tag_name") or "").lstrip("vV").strip()
         if not tag:
-            UPDATE_STATE.update({"state": "up_to_date", "latestVersion": APP_VERSION})
+            UPDATE_STATE.update({"state": "up_to_date", "latestVersion": APP_VERSION, "error": ""})
             return dict(UPDATE_STATE)
         dl_url, asset_name, asset_kind = pick_release_asset(rel)
         is_newer = parse_semver(tag) > parse_semver(APP_VERSION)
@@ -1746,11 +1825,6 @@ def check_github_update(auto_download=False, repo_override=""):
         })
         if is_newer and auto_download and dl_url:
             threading.Thread(target=bg_download_update, daemon=True).start()
-    except urllib.error.HTTPError as he:
-        if he.code == 404:
-            UPDATE_STATE.update({"state": "up_to_date", "latestVersion": APP_VERSION, "error": "Релизов пока нет в репозитории"})
-        else:
-            UPDATE_STATE.update({"state": "error", "error": f"GitHub HTTP {he.code}"})
     except Exception as e:
         UPDATE_STATE.update({"state": "error", "error": f"Не удалось проверить: {e}"})
     return dict(UPDATE_STATE)
