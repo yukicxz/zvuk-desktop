@@ -1,21 +1,63 @@
-MIT License
+Zvuk Desktop — Source-Available Non-Commercial License (All Rights Reserved)
+Copyright (c) 2026 yukicxz (666:ユキ). All rights reserved.
 
-Copyright (c) 2026 yukicxz (666:ユキ)
+========================================================================
+ENGLISH
+========================================================================
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. Personal Use Grant
+You are granted a limited, non-exclusive, non-transferable, revocable license
+to download, view the source code, build locally, and run this Software
+(including the Zvuk Desktop application, scripts, UI assets, and Zvuk-AI model
+weights) strictly for your own personal, non-commercial use.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+2. Restrictions (Strictly Prohibited)
+Without prior explicit written permission from the copyright holder (yukicxz / 666:ユキ),
+you may NOT:
+  (a) Sell, rent, lease, sublicense, monetize, or otherwise use the Software
+      or any part of it for commercial purposes (including paid bundles,
+      SaaS, ad-supported repackages, or donations-gated distributions).
+  (b) Redistribute, re-upload, mirror, or publish the Software, its binaries,
+      source code, or modified versions/forks under your own name or brand.
+  (c) Copy substantial portions of the code, UI design, or Zvuk-AI model weights
+      into other public or private projects.
+  (d) Remove or alter any copyright, authorship, or license notices.
 
+3. Pull Requests & Feedback
+Submitting bug reports, issues, or pull requests to the official repository
+(https://github.com/yukicxz/zvuk-desktop) is welcome and grants the author
+permission to include your contribution under this license.
+
+4. Disclaimer
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+IMPLIED. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR
+OTHER LIABILITY ARISING FROM THE USE OF THE SOFTWARE.
+
+========================================================================
+РУССКИЙ
+========================================================================
+
+1. Разрешённое использование
+Автор предоставляет ограниченную неисключительную лицензию на бесплатное
+скачивание, просмотр исходного кода, локальную сборку и использование данного
+ПО (включая приложение Звук Desktop, скрипты, ассеты и веса модели Zvuk-AI)
+исключительно для личного некоммерческого использования.
+
+2. Запреты
+Без предварительного письменного разрешения автора (yukicxz / 666:ユキ)
+строго ЗАПРЕЩЕНО:
+  (a) Продавать, монетизировать, сдавать в аренду, встраивать в платные или
+      рекламные продукты и использовать ПО в любых коммерческих целях.
+  (б) Перевыкладывать, распространять чужие сборки, публиковать форки или
+      копии проекта (целиком или частично) под своим именем или брендом.
+  (в) Копировать исходный код, дизайн интерфейса или веса модели Zvuk-AI
+      в сторонние проекты без согласия автора.
+  (г) Удалять или изменять упоминания об авторстве и данную лицензию.
+
+3. Контрибьюты
+Баг-репорты и pull request'ы в официальный репозиторий
+(https://github.com/yukicxz/zvuk-desktop) приветствуются.
+
+4. Отказ от ответственности
+ПО предоставляется «как есть» (AS IS), без каких-либо гарантий. Автор не несёт
+ответственности за любые убытки или последствия использования ПО.
