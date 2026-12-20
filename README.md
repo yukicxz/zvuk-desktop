@@ -10,7 +10,7 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-948c82?style=flat-square&labelColor=141414)](#установка)
 [![License](https://img.shields.io/badge/license-Non--Commercial%20%7C%20All%20Rights%20Reserved-59544e?style=flat-square&labelColor=141414)](LICENSE)
 
-[⬇ Скачать v1.1.0 (.exe)](https://github.com/yukicxz/zvuk-desktop/releases/latest) · [Скачать модель Zvuk-AI 1.7B (1.32 ГБ)](https://github.com/yukicxz/zvuk-desktop/releases/download/v1.1.0/zvuk-ai-1.7b.gguf) · [Патчноут v1.1.0](RELEASE_NOTES.md) · [Баги и идеи](https://github.com/yukicxz/zvuk-desktop/issues)
+[⬇ Скачать v1.1.1 (.exe)](https://github.com/yukicxz/zvuk-desktop/releases/latest) · [Скачать модель Zvuk-AI 1.7B (1.32 ГБ)](https://github.com/yukicxz/zvuk-desktop/releases/download/v1.1.0/zvuk-ai-1.7b.gguf) · [Патчноут v1.1.1](RELEASE_NOTES.md) · [Баги и идеи](https://github.com/yukicxz/zvuk-desktop/issues)
 
 <br />
 
@@ -118,9 +118,9 @@
 ## Установка
 
 ### Windows (самый простой способ)
-1. Открыть [**Releases**](https://github.com/yukicxz/zvuk-desktop/releases/latest) и скачать **`Zvuk-Desktop-Setup-1.1.0.exe`**.
+1. Открыть [**Releases**](https://github.com/yukicxz/zvuk-desktop/releases/latest) и скачать **`Zvuk-Desktop-Setup-1.1.1.exe`**.
 2. Запустить установщик — Python и Node.js ставить не нужно, бэкенд и `llama-cpp-python` уже внутри.
-3. При первом запуске вставить токен из `zvuk.com/api/tiny/profile` (кнопка прямо на экране входа; токен хранится только локально в `%APPDATA%\Zvuk Desktop\data\config.json`).
+3. При первом запуске нажать **«Войти через Сбер ID (в приложении)»** — откроется окно входа, и приложение само подхватит аккаунт (токен хранится только локально в `%APPDATA%\Zvuk Desktop\data\config.json`).
 4. По желанию зайти в **Настройки → ИИ-помощник** и скачать `Zvuk-AI 1.7B`.
 
 Обновления приложение проверяет само через GitHub Releases (есть кнопка в Настройках), при переустановке все плейлисты, настройки, модели и обложки сохраняются.

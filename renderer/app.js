@@ -101,7 +101,12 @@ const state = {
 
 async function apiGet(path) {
   const r = await fetch(`${API}${path}`);
-  if (!r.ok) throw new Error(await r.text());
+  if (!r.ok) {
+    const rawErr = await r.text();
+    let msg = rawErr;
+    try { const parsed = JSON.parse(rawErr); if (parsed && parsed.error) msg = parsed.error; } catch {}
+    throw new Error(msg);
+  }
   return r.json();
 }
 
@@ -111,7 +116,12 @@ async function apiPost(path, body) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body || {}),
   });
-  if (!r.ok) throw new Error(await r.text());
+  if (!r.ok) {
+    const rawErr = await r.text();
+    let msg = rawErr;
+    try { const parsed = JSON.parse(rawErr); if (parsed && parsed.error) msg = parsed.error; } catch {}
+    throw new Error(msg);
+  }
   return r.json();
 }
 
@@ -910,43 +920,89 @@ function renderProfile(main) {
 
 function renderLoginView(main) {
   main.innerHTML = `
-    <div style="max-width:480px;margin:48px auto;padding:28px;border-radius:20px;background:var(--card-bg);border:1px solid var(--border);display:flex;flex-direction:column;gap:14px;">
+    <div style="max-width:500px;margin:40px auto;padding:28px;border-radius:20px;background:var(--card-bg);border:1px solid var(--border);display:flex;flex-direction:column;gap:14px;">
       <div style="font-size:24px;font-weight:800;letter-spacing:-0.3px;">Вход в Звук</div>
       <div style="font-size:13.5px;color:var(--text-dim);line-height:1.5;">
-        Чтобы войти в аккаунт СберЗвука, открой страницу профиля в браузере (войди через Сбер ID) и скопируй значение поля <code>"token"</code>.
+        Нажми кнопку ниже — откроется окно СберЗвука. Войди через Сбер ID, и приложение само подхватит твой аккаунт.
       </div>
-      <button class="secondary-btn" id="btnLoginOpenZvuk" style="align-self:flex-start;">↗ Открыть zvuk.com/api/tiny/profile</button>
-      <input class="modal-input" id="loginTokenInput" placeholder="Вставь токен Звука (32 символа)..." autocomplete="off" />
-      <div id="loginErrorMsg" style="font-size:12.5px;color:#d68a8a;min-height:16px;"></div>
-      <button class="primary-btn" id="btnLoginSubmit" style="width:100%;">Войти в аккаунт</button>
+      <button class="primary-btn" id="btnLoginAuto" style="width:100%;padding:12px 16px;font-size:14px;">✦ Войти через Сбер ID (в приложении)</button>
+      <div style="display:flex;align-items:center;gap:10px;margin:4px 0;color:var(--text-muted);font-size:12px;">
+        <span style="flex:1;height:1px;background:var(--border);"></span>
+        <span>или вручную через браузер</span>
+        <span style="flex:1;height:1px;background:var(--border);"></span>
+      </div>
+      <div style="font-size:12.5px;color:var(--text-dim);line-height:1.45;">
+        1. Сначала войди через Сбер ID на <b>zvuk.com</b>.<br/>
+        2. Затем открой <code>zvuk.com/api/tiny/profile</code> (убедись, что <code>"is_registered": true</code>) и скопируй <code>"token"</code> или весь JSON.
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="secondary-btn" id="btnLoginOpenSite" style="font-size:12.5px;">↗ 1. Войти на zvuk.com</button>
+        <button class="secondary-btn" id="btnLoginOpenZvuk" style="font-size:12.5px;">↗ 2. Открыть /api/tiny/profile</button>
+      </div>
+      <input class="modal-input" id="loginTokenInput" placeholder="Вставь токен Звука (32 символа) или JSON..." autocomplete="off" />
+      <div id="loginErrorMsg" style="font-size:12.5px;color:#d68a8a;min-height:18px;line-height:1.4;"></div>
+      <button class="secondary-btn" id="btnLoginSubmit" style="width:100%;">Войти по токену</button>
     </div>
   `;
-  document.getElementById("btnLoginOpenZvuk").addEventListener("click", () => {
-    window.zvukApp.openExternal("https://zvuk.com/api/tiny/profile");
-  });
-  const submit = async () => {
-    const inp = document.getElementById("loginTokenInput");
-    const err = document.getElementById("loginErrorMsg");
-    const raw = (inp.value || "").trim();
-    let tok = raw;
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && parsed.result && parsed.result.token) tok = parsed.result.token;
-      else if (parsed && parsed.token) tok = parsed.token;
-    } catch (e) {}
-    if (!tok || tok.length < 10) {
-      err.textContent = "Вставь корректный токен (или весь JSON со страницы профиля)";
-      return;
-    }
-    err.textContent = "Проверяю токен...";
+  const err = document.getElementById("loginErrorMsg");
+  const completeLoginWithToken = async (tok) => {
+    err.style.color = "var(--text-dim)";
+    err.textContent = "Проверяю аккаунт...";
     try {
       await apiPost("/api/config", { token: tok });
       await apiGet("/api/profile");
       showToast("Вы успешно вошли в аккаунт!");
       boot();
     } catch (e) {
-      err.textContent = "Не удалось войти: проверь правильность токена";
+      err.style.color = "#d68a8a";
+      err.textContent = (e && e.message) ? e.message : "Не удалось войти: проверь правильность токена";
     }
+  };
+  document.getElementById("btnLoginAuto").addEventListener("click", async () => {
+    if (!window.zvukApp || !window.zvukApp.loginWithZvuk) {
+      window.zvukApp.openExternal("https://zvuk.com/login");
+      return;
+    }
+    err.style.color = "var(--text-dim)";
+    err.textContent = "Ожидаю вход через Сбер ID в открытом окне...";
+    try {
+      const res = await window.zvukApp.loginWithZvuk();
+      if (res && res.ok && res.token) {
+        await completeLoginWithToken(res.token);
+      } else {
+        err.textContent = "";
+      }
+    } catch (e) {
+      err.style.color = "#d68a8a";
+      err.textContent = "Не удалось открыть окно входа: " + (e.message || e);
+    }
+  });
+  document.getElementById("btnLoginOpenSite").addEventListener("click", () => {
+    window.zvukApp.openExternal("https://zvuk.com/login");
+  });
+  document.getElementById("btnLoginOpenZvuk").addEventListener("click", () => {
+    window.zvukApp.openExternal("https://zvuk.com/api/tiny/profile");
+  });
+  const submit = async () => {
+    const inp = document.getElementById("loginTokenInput");
+    const raw = (inp.value || "").trim();
+    let tok = raw;
+    try {
+      const parsed = JSON.parse(raw);
+      const r = (parsed && parsed.result) ? parsed.result : parsed;
+      if (r && r.is_registered === false) {
+        err.style.color = "#d68a8a";
+        err.textContent = "Это гостевой JSON (is_registered: false)! Сначала войди через Сбер ID на zvuk.com, затем обнови страницу /api/tiny/profile.";
+        return;
+      }
+      if (r && r.token) tok = r.token;
+    } catch (e) {}
+    if (!tok || tok.length < 10) {
+      err.style.color = "#d68a8a";
+      err.textContent = "Вставь корректный токен (или весь JSON со страницы профиля)";
+      return;
+    }
+    await completeLoginWithToken(tok);
   };
   document.getElementById("btnLoginSubmit").addEventListener("click", submit);
   document.getElementById("loginTokenInput").addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
@@ -959,6 +1015,9 @@ async function doLogout() {
     audioA.src = "";
     audioB.src = "";
     await apiPost("/api/logout", {});
+    if (window.zvukApp && window.zvukApp.clearAuthSession) {
+      await window.zvukApp.clearAuthSession().catch(() => {});
+    }
     state.profile = null;
     state.playlists = [];
     state.recentArtists = [];
@@ -5857,6 +5916,11 @@ async function boot() {
       apiGet("/api/home-recommendations").catch(() => ({})),
     ]);
     updateDiscordIndicator(dStatus);
+    if (prof && prof.isRegistered === false) {
+      showToast("Обнаружен гостевой токен — войди в свой аккаунт через Сбер ID");
+      renderLoginView(document.getElementById("mainContent"));
+      return;
+    }
     state.profile = prof;
     const pill = document.getElementById("userPill");
     pill.innerHTML = `${prof.avatar ? `<span class="user-pill-ava" style="background-image:url('${esc(prof.avatar)}')"></span>` : ""}<span>${esc(prof.name || "Звук")}</span>`;

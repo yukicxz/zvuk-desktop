@@ -421,6 +421,60 @@ ipcMain.handle("pick-cover-image", async () => {
   if (res.canceled || !res.filePaths || !res.filePaths.length) return null;
   return res.filePaths[0];
 });
+ipcMain.handle("clear-auth-session", async () => {
+  try {
+    const authSes = session.fromPartition("persist:zvuk-auth");
+    await authSes.clearStorageData();
+  } catch (e) {}
+  return { ok: true };
+});
+ipcMain.handle("login-with-zvuk", async () => {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      if (pollTimer) clearInterval(pollTimer);
+      try { if (authWin && !authWin.isDestroyed()) authWin.close(); } catch (e) {}
+      resolve(res);
+    };
+    const authWin = new BrowserWindow({
+      width: 540,
+      height: 740,
+      parent: mainWindow || undefined,
+      modal: false,
+      title: "Вход в Звук (Сбер ID)",
+      backgroundColor: "#0e0d0c",
+      autoHideMenuBar: true,
+      webPreferences: {
+        partition: "persist:zvuk-auth",
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    authWin.on("closed", () => finish({ ok: false, canceled: true }));
+
+    const checkProfile = async () => {
+      if (settled || !authWin || authWin.isDestroyed()) return;
+      try {
+        const curUrl = authWin.webContents.getURL() || "";
+        if (!curUrl.includes("zvuk.com")) return;
+        const data = await authWin.webContents.executeJavaScript(
+          `fetch("https://zvuk.com/api/tiny/profile", { credentials: "include" }).then(r => r.json()).catch(() => null)`,
+          true
+        );
+        const r = data && data.result;
+        if (r && r.token && (r.is_registered === true || r.name || r.email || r.phone)) {
+          finish({ ok: true, token: String(r.token).trim(), name: r.name || "" });
+        }
+      } catch (e) {}
+    };
+
+    const pollTimer = setInterval(checkProfile, 1400);
+    authWin.webContents.on("did-finish-load", checkProfile);
+    authWin.loadURL("https://zvuk.com/login");
+  });
+});
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {

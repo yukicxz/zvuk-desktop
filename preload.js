@@ -15,4 +15,6 @@ contextBridge.exposeInMainWorld("zvukApp", {
   relaunchApp: () => ipcRenderer.invoke("relaunch-app"),
   onDiscordStatus: (cb) => ipcRenderer.on("discord-status", (_e, status) => cb(status)),
   pickCoverImage: () => ipcRenderer.invoke("pick-cover-image"),
+  loginWithZvuk: () => ipcRenderer.invoke("login-with-zvuk"),
+  clearAuthSession: () => ipcRenderer.invoke("clear-auth-session"),
 });

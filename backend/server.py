@@ -16,9 +16,14 @@ IS_FROZEN = getattr(sys, "frozen", False)
 BASE_DIR = os.environ.get("ZVUK_APP_ROOT") or (
     os.path.dirname(sys.executable) if IS_FROZEN else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-DATA_DIR = os.environ.get("ZVUK_DATA_DIR") or os.path.join(BASE_DIR, "data")
+_IS_ASAR = "app.asar" in BASE_DIR.lower()
+DATA_DIR = os.environ.get("ZVUK_DATA_DIR") or (
+    os.path.join(os.path.dirname(sys.executable), "data") if (IS_FROZEN or _IS_ASAR) else os.path.join(BASE_DIR, "data")
+)
 COVERS_DIR = os.path.join(DATA_DIR, "covers")
-DOWNLOADS_DIR = os.path.join(BASE_DIR, "downloads")
+DOWNLOADS_DIR = os.environ.get("ZVUK_DOWNLOADS_DIR") or (
+    os.path.join(DATA_DIR, "downloads") if (IS_FROZEN or _IS_ASAR or os.environ.get("ZVUK_DATA_DIR")) else os.path.join(BASE_DIR, "downloads")
+)
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 COVERS_MAP_PATH = os.path.join(DATA_DIR, "covers.json")
 DOWNLOADS_INDEX_PATH = os.path.join(DATA_DIR, "downloads.json")
@@ -29,6 +34,7 @@ PLAYLIST_ORIGINALS_PATH = os.path.join(DATA_DIR, "playlist_originals.json")
 HISTORY_LOCK = threading.Lock()
 ORIGINALS_LOCK = threading.Lock()
 
+os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(COVERS_DIR, exist_ok=True)
 os.makedirs(DOWNLOADS_DIR, exist_ok=True)
 os.makedirs(MODELS_DIR, exist_ok=True)
@@ -172,7 +178,7 @@ def read_package_meta():
                 return json.load(f)
         except Exception:
             continue
-    return {"version": "1.1.0", "githubRepo": "yukicxz/zvuk-desktop"}
+    return {"version": "1.1.1", "githubRepo": "yukicxz/zvuk-desktop"}
 
 
 PKG_META = read_package_meta()
@@ -2438,6 +2444,8 @@ def apply_downloaded_update():
         return {"ok": False, "error": "Файл обновления не найден"}
     if kind == "installer":
         return {"ok": True, "action": "installer", "path": fp}
+    if IS_FROZEN or _IS_ASAR:
+        return {"ok": False, "error": "Для установленной версии скачай установщик .exe со страницы релизов"}
 
     ext_dir = os.path.join(UPDATES_DIR, "extracted")
     if os.path.isdir(ext_dir):
@@ -3097,6 +3105,7 @@ class Handler(BaseHTTPRequestHandler):
                     "registered": getattr(pr, "registered", None),
                     "allowExplicit": bool(getattr(pr, "allow_explicit", True)),
                     "isActive": bool(getattr(pr, "is_active", True)),
+                    "isRegistered": bool(getattr(pr, "is_registered", False) or getattr(pr, "name", None) or getattr(pr, "email", None) or getattr(pr, "phone", None)),
                     "likesCount": len(LIKED_IDS),
                     "artistsCount": len(LIKED_ARTIST_SET),
                     "releasesCount": len(LIKED_RELEASE_SET),
@@ -3671,12 +3680,37 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/config":
             cfg = load_config()
-            token_changed = "token" in body and body["token"] != cfg.get("token")
+            new_tok = str(body.get("token", "")).strip() if "token" in body else cfg.get("token", "")
+            token_changed = "token" in body and new_tok != (cfg.get("token") or "").strip()
+            if token_changed and new_tok:
+                try:
+                    test_c = Client(new_tok).init()
+                    pr = test_c.get_profile()
+                    pr_res = getattr(pr, "result", pr)
+                    is_reg = bool(getattr(pr_res, "is_registered", False))
+                    has_ident = bool(getattr(pr_res, "name", None) or getattr(pr_res, "email", None) or getattr(pr_res, "phone", None))
+                    if not is_reg and not has_ident:
+                        self._send_json(400, {
+                            "error": "Это гостевой (анонимный) токен — вход в Сбер ID не выполнен. Сначала войди на zvuk.com через Сбер ID, затем обнови zvuk.com/api/tiny/profile (где is_registered: true) или используй кнопку «Войти через Сбер ID»."
+                        })
+                        return
+                except Exception as e:
+                    self._send_json(400, {"error": f"Неверный токен: {e}"})
+                    return
             for k in ("token", "quality", "volume", "discordRpc", "discordLyrics", "discordClientId", "minimizeToTray", "autoContinueWave", "eq", "customEqPresets", "localLlmUrl", "localLlmModel", "aiProvider", "aiApiKey", "aiSynthesis", "theme", "crossfadeSec", "githubRepo", "autoDownloadUpdates", "welcomeSeen", "hideExplicit"):
                 if k in body:
-                    cfg[k] = body[k]
+                    cfg[k] = new_tok if k == "token" else body[k]
             save_config(cfg)
             if token_changed:
+                with STATE_LOCK:
+                    USER_PLAYLIST_CACHE.clear()
+                    PLAYLIST_META_CACHE.clear()
+                    COLLECTION_CACHE["data"] = None
+                    ARTIST_PAGE_CACHE.clear()
+                    RELEASE_PAGE_CACHE.clear()
+                    SEARCH_CACHE.clear()
+                    HOME_RECS_CACHE["data"] = None
+                    MIX_CACHE.clear()
                 try:
                     init_client(cfg["token"])
                 except Exception as e:
