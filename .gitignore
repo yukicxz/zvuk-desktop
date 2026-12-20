@@ -1,11 +1,5 @@
 # User data & credentials (NEVER commit personal tokens!)
-data/config.json
-data/downloads.json
-data/covers.json
-data/models/
-data/covers/
-data/downloads/
-data/updates/
+data/
 downloads/
 
 # Build outputs

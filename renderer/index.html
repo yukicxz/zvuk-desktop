@@ -43,6 +43,7 @@
       </div>
 
       <div class="titlebar-right">
+        <button class="ai-status-pill hidden" id="aiStatusPill" title="Подключи компактную локальную ИИ-модель в настройках для Нейро-волны, фактов и сортировки по вайбу">✦ Подключить ИИ</button>
         <span class="discord-dot" id="discordDot" title="Discord Rich Presence"></span>
         <button class="user-pill" id="userPill" title="Открыть профиль">...</button>
         <button class="icon-btn" id="btnSettings" title="Настройки">⚙</button>
@@ -106,6 +107,7 @@
           </div>
         </div>
         <div class="drawer-body" id="drawerBody"></div>
+        <button class="lyrics-resume-btn hidden" id="drawerLyricsResumeBtn" data-lyrics-resume="1">↓ К текущей строке</button>
       </aside>
     </div>
 
@@ -169,17 +171,18 @@
     <div class="np-body" id="npBody">
       <div class="np-left">
         <div class="np-cover" id="npCover" title="Нажми, чтобы переключить вид по центру"></div>
-        <div class="np-title-row">
-          <div class="np-title" id="npTitle">—</div>
+        <div class="np-title" id="npTitle">—</div>
+        <div class="np-artist" id="npArtist">—</div>
+        <div class="np-actions-row">
           <button class="icon-btn small" id="npCopyBtn" title="Скопировать «Артист — Трек»">⧉</button>
           <button class="icon-btn small" id="npMoreBtn" title="Ещё действия (скачать, скрыть, в плейлист)">⋯</button>
         </div>
-        <div class="np-artist" id="npArtist">—</div>
       </div>
       <div class="np-right" id="npRight">
         <div class="np-lyrics-scroll" id="npLyricsContainer">
           <div class="loading-state">Загружаю текст...</div>
         </div>
+        <button class="lyrics-resume-btn hidden" id="npLyricsResumeBtn" data-lyrics-resume="1">↓ К текущей строке</button>
       </div>
     </div>
   </div>
@@ -198,6 +201,10 @@
         </div>
       </div>
       <div class="eq-presets" id="eqPresetsBar"></div>
+      <div class="eq-save-row">
+        <input type="text" id="eqCustomNameInput" placeholder="Сохранить текущие полосы как пресет..." maxlength="28" />
+        <button type="button" class="secondary-btn" id="btnSaveCustomEq" style="padding:7px 14px;font-size:12.5px;white-space:nowrap;">+ Сохранить пресет</button>
+      </div>
       <div class="eq-preamp-row">
         <span>Preamp</span>
         <input type="range" id="eqPreampSlider" min="-15" max="6" step="0.5" value="-12" />
@@ -279,6 +286,10 @@
             <input type="checkbox" id="setDiscordRpc" />
             <span>Discord Rich Presence («Слушает Звук»)</span>
           </label>
+          <label class="toggle-row" style="margin-top:4px;">
+            <input type="checkbox" id="setDiscordLyrics" />
+            <span>Показывать текущую строчку текста песни в Discord</span>
+          </label>
           <div class="rpc-status-line" id="rpcStatusLine">Статус: проверка...</div>
           <label class="field-label">Discord Application ID</label>
           <div style="display:flex;gap:8px;">
@@ -294,6 +305,11 @@
         <label class="toggle-row">
           <input type="checkbox" id="setMinimizeTray" />
           <span>Сворачивать в трей при нажатии на крестик</span>
+        </label>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="setAutoContinueWave" />
+          <span>Непрерывное воспроизведение (переходить в волну по треку, когда очередь заканчивается)</span>
         </label>
 
         <div class="settings-box" style="flex-direction:row;align-items:center;justify-content:space-between;">
@@ -313,14 +329,15 @@
           <div class="field-hint">Плавно сводит конец текущего трека с началом следующего (0–10 сек), как в Spotify.</div>
         </div>
 
-        <div class="settings-box">
+        <div class="settings-box" id="settingsAiSection">
           <div style="font-size:13.5px;font-weight:600;">ИИ-помощник (факты, нейро-волна, сортировка по вайбу)</div>
           <div class="wave-chips" id="setAiChips">
-            <button type="button" class="chip" data-set-ai="builtin">Встроенный</button>
+            <button type="button" class="chip" data-set-ai="builtin">Без ИИ</button>
             <button type="button" class="chip active" data-set-ai="ollama">Локальная ИИ (встроенная)</button>
             <button type="button" class="chip" data-set-ai="openai">LM Studio / API</button>
             <button type="button" class="chip" data-set-ai="gemini">Gemini (облако)</button>
           </div>
+          <div class="field-hint hidden" id="aiBuiltinHint" style="margin:2px 0 0;">В режиме «Без ИИ» нейросеть отключена (0 МБ памяти). Нейро-волна по описанию и генерация новых фактов будут недоступны, пока не выберешь и не скачаешь модель.</div>
           <div id="aiExtraFields" style="display:flex;flex-direction:column;gap:8px;">
             <div id="ollamaManager" class="ollama-mgr">
               <div class="ollama-mgr-head">
@@ -345,13 +362,17 @@
               <button class="secondary-btn" id="btnTestAi" type="button" style="padding:6px 14px;font-size:12.5px;">Проверить ИИ</button>
               <span class="field-hint" id="aiTestResult" style="margin:0;"></span>
             </div>
+            <label class="toggle-row" style="margin-top:4px;">
+              <input type="checkbox" id="setAiSynthesis" checked />
+              <span>Использовать ИИ для «Синтеза двух артистов» (артисты-мостики и плавные переходы; выкл — строго 2 артиста)</span>
+            </label>
           </div>
         </div>
 
         <div class="settings-box">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <span style="font-size:13.5px;font-weight:600;">Обновления приложения (GitHub)</span>
-            <span class="chip" id="appVersionBadge" style="padding:2px 9px;font-size:11.5px;cursor:default;">v1.0.0</span>
+            <span class="chip" id="appVersionBadge" style="padding:2px 9px;font-size:11.5px;cursor:default;">v1.1.0</span>
           </div>
           <input type="text" id="setGithubRepo" placeholder="GitHub репозиторий (например: yukicxz/zvuk-desktop)" />
           <label class="toggle-row" style="margin:0;">
@@ -371,11 +392,17 @@
             <button class="primary-btn hidden" id="btnApplyUpdate" type="button" style="padding:6px 14px;font-size:12.5px;">✦ Установить и перезапустить</button>
           </div>
           <div class="field-hint" id="updateStatusText" style="margin:0;">Укажи GitHub-репозиторий для автоматических обновлений</div>
+          <div class="settings-repo-row">
+            <div style="min-width:0;">
+              <div style="font-size:12.5px;font-weight:700;color:var(--text);">Официальный репозиторий Звук Desktop</div>
+              <div style="font-size:11.5px;color:var(--text-dim);">github.com/yukicxz/zvuk-desktop · релизы, исходный код, идеи</div>
+            </div>
+            <button class="secondary-btn" id="btnOpenRepoLink" type="button" style="padding:6px 12px;font-size:12px;flex-shrink:0;">GitHub ↗</button>
+          </div>
         </div>
 
         <div style="display:flex;gap:8px;margin-top:4px;">
           <button class="primary-btn" id="saveSettingsBtn" style="flex:1;">Сохранить</button>
-          <button class="secondary-btn danger-btn" id="btnLogoutSettings" type="button">Выйти</button>
         </div>
       </div>
     </div>
@@ -448,6 +475,65 @@
     <div class="trailer-list" id="trailerList"></div>
     <div class="trailer-foot">
       <button class="secondary-btn" id="trailerPlayFullBtn" style="width:100%;">▶ Слушать полностью</button>
+    </div>
+  </div>
+
+  <!-- Welcome Modal for New Users -->
+  <div class="modal-backdrop hidden" id="welcomeModal">
+    <div class="modal-card welcome-modal">
+      <div class="welcome-orb"></div>
+      <div class="welcome-kicker">ЗВУК DESKTOP · BY 666:ユキ</div>
+      <h2 class="welcome-title">Добро пожаловать в Звук</h2>
+      <p class="welcome-desc">
+        HiFi FLAC, синхронизированные тексты песен, 10-полосный эквалайзер, DJ-переходы и персональные волны — всё готово к прослушиванию.
+      </p>
+      <div class="welcome-ai-callout">
+        <div class="welcome-ai-head">✦ Совет для полного функционала</div>
+        <p class="welcome-ai-text">
+          Чтобы работали <b>Нейро-волна по описанию</b>, <b>умные факты об артистах</b> и <b>ИИ-сортировка плейлистов по вайбу</b>, установи компактную локальную ИИ-модель (от 1.1 ГБ, работает прямо на ПК без VPN и без подписок).
+        </p>
+      </div>
+      <div class="welcome-actions">
+        <button class="primary-btn" id="welcomeSetupAiBtn" style="flex:1;">✦ Настроить ИИ-модель</button>
+        <button class="secondary-btn" id="welcomeStartBtn">Начать слушать</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Read-Only Lyrics Preview Modal (does NOT interrupt current playback!) -->
+  <div class="modal-backdrop hidden" id="lyricsPreviewModal">
+    <div class="modal-card lyrics-preview-modal">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1;">
+          <div class="lp-cover" id="lpCover"></div>
+          <div style="min-width:0;">
+            <div class="lp-title" id="lpTitle">Текст песни</div>
+            <div class="lp-artist" id="lpArtist"></div>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-shrink:0;">
+          <button class="secondary-btn" id="lpPlayBtn" style="padding:6px 12px;font-size:12px;">▶ Включить</button>
+          <button class="icon-btn small" id="closeLyricsPreview" title="Закрыть">✕</button>
+        </div>
+      </div>
+      <div class="lp-body" id="lpBody"></div>
+    </div>
+  </div>
+
+  <!-- Artist Photo / Image Lightbox Modal -->
+  <div class="modal-backdrop hidden" id="imageLightboxModal">
+    <div class="lightbox-card">
+      <div class="lightbox-head">
+        <span class="lightbox-title" id="lightboxTitle">Фото</span>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="secondary-btn" id="lightboxCopyBtn" style="padding:5px 12px;font-size:12px;">⧉ Копировать</button>
+          <button class="secondary-btn" id="lightboxSaveBtn" style="padding:5px 12px;font-size:12px;">⬇ Сохранить</button>
+          <button class="icon-btn small" id="closeLightboxBtn" title="Закрыть">✕</button>
+        </div>
+      </div>
+      <div class="lightbox-img-wrap">
+        <img id="lightboxImg" alt="" />
+      </div>
     </div>
   </div>
 

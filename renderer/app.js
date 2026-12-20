@@ -60,7 +60,9 @@ const state = {
   wavePlaylistId: null,
   waveSeedArtistId: null,
   waveSeedArtistIds: null,
+  waveSeedQueries: null,
   waveSeedTrackId: null,
+  aiFactsLoaded: {},
   wavePlayedIds: new Set(),
   waveFetching: false,
   waveGen: 0,
@@ -82,9 +84,13 @@ const state = {
   nowPlayingPreferredTab: "lyrics",
   nowPlayingCentered: false,
   nowPlayingHasLyrics: false,
+  npRenderGen: 0,
+  npLastPanelMode: "",
   lyricsCache: {}, // trackId -> { type, lines, raw }
   trackInfoCache: {}, // trackId -> info
   activeLyricIdx: -1,
+  activeLyricText: "",
+  lyricsManualPauseUntil: 0,
 
   addTrackIds: [],
   selectedTrackIds: new Set(),
@@ -132,6 +138,8 @@ function setNowPlayingOpen(open) {
   state.nowPlayingOpen = !!open;
   document.getElementById("nowPlayingOverlay").classList.toggle("hidden", !state.nowPlayingOpen);
   document.body.classList.toggle("np-open", state.nowPlayingOpen);
+  if (state.nowPlayingOpen) startNowPlayingBgReact();
+  else stopNowPlayingBgReact();
 }
 
 function clearSelection() {
@@ -162,6 +170,9 @@ function updateBulkBar() {
 function navigate(view, push = true) {
   if (state.nowPlayingOpen) setNowPlayingOpen(false);
   const main = document.getElementById("mainContent");
+  if (main && state.history[state.historyIdx]) {
+    state.history[state.historyIdx]._scrollTop = main.scrollTop;
+  }
   if (state.currentView && state.currentView.type === "home" && view.type !== "home") {
     if (main) state.homeScrollTop = main.scrollTop;
     state.wavePanelOpen = false;
@@ -173,8 +184,9 @@ function navigate(view, push = true) {
     state.history.push(view);
     state.historyIdx = state.history.length - 1;
   }
+  const restoreScroll = !push && typeof view._scrollTop === "number" ? view._scrollTop : (view.type === "home" ? (state.homeScrollTop || 0) : 0);
   updateSidebarActive();
-  renderCurrentView();
+  renderCurrentView(restoreScroll);
 }
 
 function updateSidebarActive() {
@@ -239,7 +251,7 @@ function renderSidebarPlaylists() {
   });
 }
 
-// Lightweight Animated Zvuk Wave Canvas (0.5x scale, throttled FPS, 0% CPU when hidden/scrolled away!)
+// Audio-Reactive Zvuk Wave Canvas (live bass/mid/high soundwave rings + aurora blobs + beat ripples, 0% CPU when hidden/scrolled away!)
 let waveAnimId = null;
 function startWaveCanvas() {
   cancelAnimationFrame(waveAnimId);
@@ -250,10 +262,15 @@ function startWaveCanvas() {
   let lastDraw = 0;
   let cachedW = 0;
   let cachedH = 0;
+  let smoothBass = 0;
+  let smoothMid = 0;
+  let smoothHigh = 0;
+  let prevBass = 0;
+  const ripples = []; // { r, alpha, speed }
 
   function syncSize() {
-    const nw = Math.max(200, Math.floor((canvas.offsetWidth || 800) * 0.5));
-    const nh = Math.max(120, Math.floor((canvas.offsetHeight || 360) * 0.5));
+    const nw = Math.max(240, Math.floor((canvas.offsetWidth || 800) * 0.6));
+    const nh = Math.max(140, Math.floor((canvas.offsetHeight || 360) * 0.6));
     if (nw !== cachedW || nh !== cachedH) {
       cachedW = canvas.width = nw;
       cachedH = canvas.height = nh;
@@ -269,7 +286,7 @@ function startWaveCanvas() {
     // 0% CPU/GPU when minimized to tray or scrolled past hero banner!
     if (document.hidden || (mainEl && mainEl.scrollTop > 520)) return;
 
-    const minInterval = state.playing ? 40 : 130; // ~25fps playing, ~8fps idle
+    const minInterval = state.playing ? 32 : 120; // ~30fps reactive playing, ~8fps idle
     if (now - lastDraw < minInterval) return;
     lastDraw = now;
 
@@ -278,26 +295,45 @@ function startWaveCanvas() {
     const h = cachedH;
     ctx.clearRect(0, 0, w, h);
 
-    const bass = state.playing ? getBassEnergy() : 0;
-    const speed = state.playing ? 0.032 + bass * 0.05 : 0.018;
+    const bands = state.playing ? getAudioBands() : { bass: 0, mid: 0, high: 0 };
+    smoothBass = smoothBass * 0.65 + bands.bass * 0.35;
+    smoothMid = smoothMid * 0.72 + bands.mid * 0.28;
+    smoothHigh = smoothHigh * 0.72 + bands.high * 0.28;
+
+    // Trigger expanding shockwave ring on punchy kick/bass transients
+    if (state.playing && (bands.bass - prevBass) > 0.085 && bands.bass > 0.28 && ripples.length < 4) {
+      ripples.push({ r: Math.min(w, h) * 0.16, alpha: 0.32 + bands.bass * 0.28, speed: 1.8 + bands.bass * 2.4 });
+    }
+    prevBass = bands.bass;
+
+    const speed = state.playing ? 0.028 + smoothBass * 0.065 + smoothMid * 0.03 : 0.016;
     t += speed;
     const pal = MOOD_PALETTES[state.waveMood] || MOOD_PALETTES.any;
-    const boost = bass * 34;
+    const isLight = document.body.classList.contains("theme-light");
+    const cx = w * 0.5;
+    const cy = h * 0.27;
 
     const orbBtn = document.getElementById("btnHeroWave");
     if (orbBtn && state.playing) {
-      orbBtn.style.transform = `scale(${(1 + bass * 0.14).toFixed(3)})`;
-    } else if (orbBtn && orbBtn.style.transform) {
+      const sc = 1 + smoothBass * 0.16 + smoothMid * 0.04;
+      const glow = Math.round(14 + smoothBass * 38);
+      const glowAlpha = (0.22 + smoothBass * 0.42).toFixed(2);
+      orbBtn.style.transform = `scale(${sc.toFixed(3)})`;
+      orbBtn.style.boxShadow = `0 0 ${glow}px rgba(224,218,209,${glowAlpha}), 0 10px 28px rgba(0,0,0,0.45)`;
+    } else if (orbBtn && (orbBtn.style.transform || orbBtn.style.boxShadow)) {
       orbBtn.style.transform = "";
+      orbBtn.style.boxShadow = "";
     }
 
+    // 1. Live audio-reactive aurora orbs
+    const boost = smoothBass * 58 + smoothMid * 26;
     const orbs = [
-      { x: w * 0.35 + Math.sin(t * 0.9) * 55, y: h * 0.3 + Math.cos(t * 0.7) * 25, r: 110 + boost, c: pal[0] },
-      { x: w * 0.65 + Math.cos(t * 0.8) * 60, y: h * 0.35 + Math.sin(t * 1.1) * 28, r: 105 + boost, c: pal[1] },
-      { x: w * 0.5 + Math.sin(t * 1.2) * 40, y: h * 0.6 + Math.cos(t * 0.85) * 20, r: 95 + boost * 0.8, c: pal[2] },
+      { x: w * 0.34 + Math.sin(t * 0.95) * (62 + smoothMid * 24), y: h * 0.30 + Math.cos(t * 0.72) * 28, r: 120 + boost, c: pal[0] },
+      { x: w * 0.66 + Math.cos(t * 0.85) * (64 + smoothHigh * 28), y: h * 0.34 + Math.sin(t * 1.12) * 30, r: 115 + boost * 0.95, c: pal[1] },
+      { x: w * 0.50 + Math.sin(t * 1.25) * 44, y: h * 0.56 + Math.cos(t * 0.88) * 22, r: 105 + boost * 0.85, c: pal[2] },
     ];
     for (const o of orbs) {
-      const grad = ctx.createRadialGradient(o.x, o.y, 6, o.x, o.y, o.r);
+      const grad = ctx.createRadialGradient(o.x, o.y, 4, o.x, o.y, o.r);
       grad.addColorStop(0, o.c);
       grad.addColorStop(1, "rgba(0,0,0,0)");
       ctx.fillStyle = grad;
@@ -305,8 +341,116 @@ function startWaveCanvas() {
       ctx.arc(o.x, o.y, o.r, 0, Math.PI * 2);
       ctx.fill();
     }
+
+    // 2. Concentric organic audio-reactive soundwave rings around the central orb
+    const ringRgb = isLight ? "76,69,62" : "224,218,209";
+    for (let k = 0; k < 3; k++) {
+      const baseR = Math.min(w, h) * (0.21 + k * 0.13) + (k === 0 ? smoothBass * 26 : k === 1 ? smoothMid * 24 : smoothHigh * 20);
+      const alpha = (state.playing ? 0.14 + smoothBass * 0.22 : 0.07) * (1 - k * 0.25);
+      ctx.strokeStyle = `rgba(${ringRgb},${alpha.toFixed(3)})`;
+      ctx.lineWidth = k === 0 ? 1.6 : 1.1;
+      ctx.beginPath();
+      const segs = 40;
+      for (let i = 0; i <= segs; i++) {
+        const ang = (i / segs) * Math.PI * 2;
+        const wobble = Math.sin(ang * (3 + k) + t * (1.4 + k * 0.4)) * (2.5 + smoothBass * 9 + smoothHigh * 6);
+        const rr = baseR + wobble;
+        const px = cx + Math.cos(ang) * rr;
+        const py = cy + Math.sin(ang) * rr * 0.84;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    }
+
+    // 3. Expanding beat-hit ripples
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      const rp = ripples[i];
+      rp.r += rp.speed;
+      rp.alpha *= 0.92;
+      if (rp.alpha < 0.015 || rp.r > Math.max(w, h) * 0.72) {
+        ripples.splice(i, 1);
+        continue;
+      }
+      ctx.strokeStyle = `rgba(${ringRgb},${rp.alpha.toFixed(3)})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rp.r, rp.r * 0.82, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
   }
   waveAnimId = requestAnimationFrame(draw);
+}
+
+// Audio-Reactive Fullscreen Now Playing Background (0% CPU when closed, paused, or minimized!)
+let npBgAnimId = null;
+function stopNowPlayingBgReact() {
+  if (npBgAnimId) {
+    cancelAnimationFrame(npBgAnimId);
+    npBgAnimId = null;
+  }
+  const bg = document.getElementById("npBg");
+  const cov = document.getElementById("npCover");
+  if (bg) { bg.style.transform = ""; bg.style.filter = ""; }
+  if (cov) { cov.style.boxShadow = ""; }
+}
+
+function startNowPlayingBgReact() {
+  if (npBgAnimId) return;
+  let t = 0;
+  let lastDraw = 0;
+  let sBass = 0;
+  let sMid = 0;
+
+  function step(now) {
+    if (!state.nowPlayingOpen) {
+      npBgAnimId = null;
+      return;
+    }
+    npBgAnimId = requestAnimationFrame(step);
+    if (document.hidden) return;
+
+    const minInt = state.playing && !audio.paused ? 32 : 160;
+    if (now - lastDraw < minInt) return;
+    lastDraw = now;
+
+    const bg = document.getElementById("npBg");
+    if (!bg) return;
+
+    const playing = state.playing && !audio.paused;
+    const bands = playing ? getAudioBands() : { bass: 0, mid: 0, high: 0 };
+    sBass = sBass * 0.7 + bands.bass * 0.3;
+    sMid = sMid * 0.75 + bands.mid * 0.25;
+    t += playing ? (0.014 + sBass * 0.025 + sMid * 0.014) : 0.004;
+
+    const dx = Math.sin(t * 0.7) * (2.6 + sMid * 2.2);
+    const dy = Math.cos(t * 0.55) * (2.2 + sBass * 2.0);
+    const rot = Math.sin(t * 0.35) * (1.8 + sMid * 1.4);
+    const scale = 1.16 + sBass * 0.14 + Math.sin(t * 0.9) * 0.02;
+    bg.style.transform = `translate3d(${dx.toFixed(2)}%, ${dy.toFixed(2)}%, 0) scale(${scale.toFixed(3)}) rotate(${rot.toFixed(2)}deg)`;
+
+    const isLight = document.body.classList.contains("theme-light");
+    if (isLight) {
+      const br = (1.14 + sBass * 0.12).toFixed(2);
+      const sat = (0.75 + sMid * 0.3).toFixed(2);
+      bg.style.filter = `blur(75px) brightness(${br}) saturate(${sat})`;
+    } else {
+      const br = (0.42 + sBass * 0.22 + sMid * 0.08).toFixed(2);
+      const sat = (1.12 + sMid * 0.45).toFixed(2);
+      bg.style.filter = `blur(72px) brightness(${br}) saturate(${sat})`;
+    }
+
+    const cov = document.getElementById("npCover");
+    if (cov && playing) {
+      const spread = Math.round(28 + sBass * 42);
+      const alpha = (0.28 + sBass * 0.38).toFixed(2);
+      cov.style.boxShadow = `0 18px ${spread}px rgba(0,0,0,${alpha}), 0 0 ${Math.round(12 + sBass * 28)}px rgba(224,218,209,${(sBass * 0.22).toFixed(2)})`;
+    } else if (cov && cov.style.boxShadow) {
+      cov.style.boxShadow = "";
+    }
+  }
+  npBgAnimId = requestAnimationFrame(step);
 }
 
 function getSearchHistory() {
@@ -403,8 +547,9 @@ function recordTrackPlayStat(tr) {
   saveListeningStats(st);
 
   try {
-    let hist = loadPcHistory().filter((x) => x && String(x.id) !== String(tr.id));
-    hist.unshift({
+    const nowIso = new Date().toISOString();
+    const todayStr = new Date().toLocaleDateString("sv-SE"); // YYYY-MM-DD in local timezone
+    const entry = {
       id: tr.id,
       title: tr.title,
       artists: tr.artists,
@@ -415,8 +560,18 @@ function recordTrackPlayStat(tr) {
       hasFlac: !!tr.hasFlac,
       liked: !!tr.liked,
       cover: tr.cover || "",
-    });
-    localStorage.setItem("zvuk_pc_history", JSON.stringify(hist.slice(0, 100)));
+      playedAt: nowIso,
+      date: todayStr,
+      source: "pc",
+    };
+    let hist = loadPcHistory();
+    // Avoid duplicate consecutive play within 60s
+    const top = hist[0];
+    if (!top || String(top.id) !== String(tr.id) || (Date.now() - Date.parse(top.playedAt || 0)) > 60000) {
+      hist.unshift(entry);
+    }
+    localStorage.setItem("zvuk_pc_history", JSON.stringify(hist.slice(0, 1000)));
+    apiPost("/api/history/record", { track: entry }).catch(() => {});
   } catch (e) {}
 }
 
@@ -452,17 +607,135 @@ function savePromptHistory(p) {
   localStorage.setItem("zvuk_prompt_history", JSON.stringify(arr.slice(0, 8)));
 }
 
-function renderPromptPresetsHtml() {
-  const defaults = ["Катка в Valorant", "Грущу на работе", "Ночная поездка", "Фонк для зала", "Японский дождь", "Фокус и кодинг"];
-  const hist = getPromptHistory();
-  const seen = new Set(hist.map((x) => x.toLowerCase()));
-  const merged = [...hist.map((x) => ({ text: x, isHist: true })), ...defaults.filter((d) => !seen.has(d.toLowerCase())).map((x) => ({ text: x, isHist: false }))];
-  return merged
-    .map((it) => `<button class="chip" data-pw="${esc(it.text)}">${it.isHist ? "↺ " : ""}${esc(it.text)}</button>`)
-    .join("");
+function isAiReady() {
+  const c = state.config || {};
+  const prov = String(c.aiProvider || "builtin").toLowerCase();
+  if (prov === "builtin") return false;
+  if (typeof c.aiActive === "boolean") return c.aiActive;
+  if (prov === "ollama" || prov === "local") return !!c.localLlmModel;
+  if (prov === "gemini") return !!c.aiApiKey;
+  if (prov === "openai") return !!(c.localLlmUrl && c.localLlmModel);
+  return false;
 }
 
-async function renderCurrentView() {
+function getAiLabelShort() {
+  const c = state.config || {};
+  if (!isAiReady()) return "";
+  if (c.aiModelLabel) return c.aiModelLabel;
+  return String(c.localLlmModel || c.aiProvider || "ИИ").replace(/(-instruct)?\.gguf$/i, "");
+}
+
+function updateAiStatusPill() {
+  const pill = document.getElementById("aiStatusPill");
+  if (!pill) return;
+  pill.classList.toggle("hidden", isAiReady());
+}
+
+function removePromptHistory(txt) {
+  const clean = (txt || "").trim().toLowerCase();
+  const arr = getPromptHistory().filter((x) => x.toLowerCase() !== clean);
+  localStorage.setItem("zvuk_prompt_history", JSON.stringify(arr));
+}
+
+function renderPromptPresetsHtml() {
+  const topArt = state.recentArtists && state.recentArtists[0] ? state.recentArtists[0].title : "";
+  const secondArt = state.recentArtists && state.recentArtists[1] ? state.recentArtists[1].title : "";
+  const personalized = [];
+  if (topArt) personalized.push(`В стиле ${topArt}`);
+  if (secondArt) personalized.push(`Вайб как ${secondArt}`);
+  const defaults = [...personalized, "Ночная поездка", "Грущу на работе", "Фокус и кодинг", "Энергия в зал", "Спокойный вечер"];
+  const hist = getPromptHistory();
+  const seen = new Set(hist.map((x) => x.toLowerCase()));
+  const histHtml = hist
+    .map(
+      (txt) =>
+        `<span class="chip pw-hist-chip" data-pw="${esc(txt)}"><span>↺ ${esc(txt)}</span><button type="button" class="chip-del-x" data-pw-del="${esc(txt)}" title="Удалить из истории">✕</button></span>`
+    )
+    .join("");
+  const defHtml = defaults
+    .filter((d) => !seen.has(d.toLowerCase()))
+    .map((txt) => `<button type="button" class="chip" data-pw="${esc(txt)}">${esc(txt)}</button>`)
+    .join("");
+  return histHtml + defHtml;
+}
+
+// Unified Neuro-Wave card shared identically between Home and Search
+function renderPromptWaveCardHtml(prefix = "home") {
+  const aiOk = isAiReady();
+  const modelLbl = getAiLabelShort();
+  return `
+    <div class="prompt-wave-box" data-pw-box="${esc(prefix)}">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <div style="font-size:15px;font-weight:700;">✦ Нейро-волна по описанию</div>
+        ${
+          aiOk
+            ? `<span style="font-size:11.5px;color:var(--accent);font-weight:600;">✦ ${esc(modelLbl)}</span>`
+            : `<span style="font-size:11.5px;color:var(--text-dim);">Требуется ИИ-модель</span>`
+        }
+      </div>
+      <div style="font-size:13px;color:var(--text-dim);margin-top:2px;">Опиши ситуацию, настроение или жанр — ИИ соберёт волну под тебя</div>
+      ${
+        aiOk
+          ? `<div class="prompt-wave-row">
+               <input class="prompt-wave-input" id="${esc(prefix)}PromptInput" placeholder="Например: катка в валорант, грущу на работе, ночная поездка..." />
+               <button class="primary-btn" id="${esc(prefix)}PromptGo" style="padding:10px 22px;">Запустить</button>
+             </div>
+             <div class="prompt-wave-status hidden" data-pw-status="${esc(prefix)}"></div>
+             <div class="prompt-wave-presets" data-pw-presets="${esc(prefix)}">
+               ${renderPromptPresetsHtml()}
+             </div>`
+          : `<div class="ai-gate-banner" data-open-ai-settings="1">
+               <div class="ai-gate-text">
+                 <b>Для работы Нейро-волны установи локальную ИИ-модель</b>
+                 <span>Нажми, чтобы открыть настройки и скачать компактную модель в 1 клик</span>
+               </div>
+               <button type="button" class="primary-btn" style="padding:7px 14px;font-size:12px;flex-shrink:0;">Настроить ИИ →</button>
+             </div>`
+      }
+    </div>
+  `;
+}
+
+function bindPromptWaveCard(root, prefix = "home", onRefresh = null) {
+  const box = root.querySelector(`[data-pw-box="${prefix}"]`);
+  if (!box) return;
+  box.querySelectorAll("[data-open-ai-settings]").forEach((el) => {
+    el.addEventListener("click", () => openSettingsModal(true));
+  });
+  const inp = document.getElementById(`${prefix}PromptInput`);
+  const btn = document.getElementById(`${prefix}PromptGo`);
+  if (inp && btn) {
+    const launch = () => {
+      const val = inp.value.trim();
+      if (val) startPromptWave(val);
+    };
+    btn.addEventListener("click", launch);
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") launch(); });
+  }
+  function bindPresets() {
+    box.querySelectorAll("[data-pw]").forEach((b) => {
+      b.addEventListener("click", (e) => {
+        if (e.target.closest("[data-pw-del]")) return;
+        if (inp) inp.value = b.dataset.pw;
+        startPromptWave(b.dataset.pw);
+      });
+    });
+    box.querySelectorAll("[data-pw-del]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        removePromptHistory(btn.dataset.pwDel);
+        document.querySelectorAll("[data-pw-presets]").forEach((wrap) => {
+          wrap.innerHTML = renderPromptPresetsHtml();
+        });
+        if (typeof onRefresh === "function") onRefresh();
+        else bindPresets();
+      });
+    });
+  }
+  bindPresets();
+}
+
+async function renderCurrentView(restoreScroll = 0) {
   const myGen = ++state.viewGen;
   const main = document.getElementById("mainContent");
   main.classList.remove("view-animate");
@@ -472,7 +745,6 @@ async function renderCurrentView() {
   document.body.classList.toggle("on-search-page", v.type === "search");
   if (v.type === "home") {
     renderHome(main);
-    requestAnimationFrame(() => { if (state.viewGen === myGen) main.scrollTop = state.homeScrollTop || 0; });
   } else {
     main.scrollTop = 0;
     if (v.type === "profile") renderProfile(main);
@@ -483,12 +755,23 @@ async function renderCurrentView() {
     else if (v.type === "feed") await renderFeed(main);
     else if (v.type === "collection") await renderCollection(main, myGen);
     else if (v.type === "mix") await renderMix(main, v.id, !!v.refresh, myGen);
+    else if (v.type === "tag") await renderTagView(main, v, myGen);
     else if (v.type === "likes") await renderLikes(main, myGen);
     else if (v.type === "playlist") await renderPlaylist(main, v.id, myGen);
     else if (v.type === "search") await renderSearch(main, v.query || "", myGen);
     else if (v.type === "artist") await renderArtist(main, v.id, myGen);
     else if (v.type === "artist-releases") renderArtistReleasesPage(main, v.artist);
     else if (v.type === "release") await renderRelease(main, v.id, myGen);
+  }
+  if (state.viewGen === myGen && restoreScroll > 0) {
+    requestAnimationFrame(() => {
+      if (state.viewGen === myGen) main.scrollTop = restoreScroll;
+    });
+    setTimeout(() => {
+      if (state.viewGen === myGen && Math.abs(main.scrollTop - restoreScroll) > 10) {
+        main.scrollTop = restoreScroll;
+      }
+    }, 85);
   }
 }
 
@@ -548,6 +831,10 @@ function renderProfile(main) {
   const loc = loadListeningStats();
   const regDate = p.registered ? new Date(Number(p.registered)).toLocaleDateString("ru-RU", { year: "numeric", month: "long", day: "numeric" }) : "—";
   const maskedPhone = p.phone ? p.phone.replace(/(\+\d{2})\d{5}(\d{4})/, "$1•••••$2") : "—";
+  const curQ = (state.config.quality || "flac").toLowerCase();
+  const qualLabel = curQ === "flac" ? "✦ HiFi FLAC активен" : curQ === "high" ? "✦ HIGH 320 kbps" : "✦ MID 128 kbps";
+  const hideExp = !!state.config.hideExplicit;
+  const aiOk = isAiReady();
 
   main.innerHTML = `
     <h2 class="section-title">Профиль</h2>
@@ -557,9 +844,10 @@ function renderProfile(main) {
         <div style="font-size:28px;font-weight:800;letter-spacing:-0.4px;">${esc(p.name || "Пользователь")}</div>
         <div style="font-size:14px;color:var(--text-dim);margin-top:4px;">ID: ${esc(p.id || "—")} · ${esc(p.username || "")}</div>
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;">
-          <span class="chip active">✦ HiFi FLAC активен</span>
-          <span class="chip">${p.allowExplicit ? "18+ Контент разрешён" : "18+ Скрыт"}</span>
-          <span class="chip">С нами с ${esc(regDate)}</span>
+          <button type="button" class="chip ${curQ === "flac" ? "active" : ""} profile-chip-btn" id="profQualityChip" title="Нажми, чтобы переключить качество аудио (FLAC / 320 / 128)">${qualLabel}</button>
+          <button type="button" class="chip ${!hideExp ? "active" : ""} profile-chip-btn" id="profExplicitChip" title="Нажми, чтобы скрыть или разрешить 18+ треки в волнах и поиске">${hideExp ? "18+ Скрыт (фильтр вкл)" : "18+ Контент разрешён"}</button>
+          <button type="button" class="chip ${aiOk ? "active" : ""} profile-chip-btn" id="profAiChip" title="Открыть настройки ИИ-модели">${aiOk ? `✦ ИИ: ${esc(getAiLabelShort())}` : "✦ Без ИИ · Подключить"}</button>
+          <span class="chip" style="cursor:default;">С нами с ${esc(regDate)}</span>
         </div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -596,8 +884,25 @@ function renderProfile(main) {
       </div>
     </div>
   `;
-  document.getElementById("btnProfileSettings").addEventListener("click", () => document.getElementById("btnSettings").click());
+  document.getElementById("btnProfileSettings").addEventListener("click", () => openSettingsModal(false));
   document.getElementById("btnProfileLogout").addEventListener("click", doLogout);
+  document.getElementById("profQualityChip").addEventListener("click", async () => {
+    const order = ["flac", "high", "mid"];
+    const next = order[(order.indexOf((state.config.quality || "flac").toLowerCase()) + 1) % order.length];
+    state.config.quality = next;
+    document.getElementById("btnQuality").textContent = next.toUpperCase();
+    await apiPost("/api/config", { quality: next }).catch(() => {});
+    showToast(`Качество аудио: ${next.toUpperCase()}`);
+    renderProfile(main);
+  });
+  document.getElementById("profExplicitChip").addEventListener("click", async () => {
+    const nextHide = !state.config.hideExplicit;
+    state.config.hideExplicit = nextHide;
+    await apiPost("/api/config", { hideExplicit: nextHide }).catch(() => {});
+    showToast(nextHide ? "18+ контент скрыт в волнах и рекомендациях" : "18+ контент разрешён");
+    renderProfile(main);
+  });
+  document.getElementById("profAiChip").addEventListener("click", () => openSettingsModal(true));
   document.getElementById("profGoLikes").addEventListener("click", () => navigate({ type: "likes" }));
   document.getElementById("profGoPl").addEventListener("click", () => navigate({ type: "playlists" }));
   document.getElementById("profGoCol").addEventListener("click", () => navigate({ type: "collection" }));
@@ -721,9 +1026,9 @@ function renderAllPlaylists(main) {
   });
 }
 
-function renderFactCardHtml(f, idx) {
+function renderFactCardHtml(f, idx, isExtra = false) {
   return `
-    <div class="fact-card">
+    <div class="fact-card ${isExtra ? "fact-extra" : ""}">
       <div>
         <div class="fact-src">${esc(f.source || "Факт")}</div>
         <div class="fact-text">${esc(f.text)}</div>
@@ -738,18 +1043,42 @@ function renderFactCardHtml(f, idx) {
 function renderFactsHtml(facts, opts = {}) {
   const list = facts || [];
   if (!list.length && !opts.artistId) return "";
+  const aiOk = isAiReady();
   return `
-    <div class="section-head" style="margin-top:22px;margin-bottom:10px;">
-      <h3 class="section-title" style="font-size:19px;margin:0;">Факты и истории</h3>
-      ${opts.artistId ? `<button class="secondary-btn" data-more-facts="${esc(opts.artistId)}" style="padding:5px 12px;font-size:12px;">✦ + Ещё факты</button>` : ""}
-    </div>
-    <div class="facts-strip">
-      ${list.map((f, idx) => renderFactCardHtml(f, idx)).join("")}
+    <div class="facts-section" data-facts-initial="${list.length}">
+      <div class="section-head" style="margin-top:22px;margin-bottom:10px;">
+        <h3 class="section-title" style="font-size:19px;margin:0;">Факты и истории</h3>
+      </div>
+      <div class="facts-strip">
+        ${list.map((f, idx) => renderFactCardHtml(f, idx, false)).join("")}
+      </div>
+      ${
+        opts.artistId
+          ? `<div class="facts-footer">
+               ${
+                 aiOk
+                   ? `<button class="secondary-btn" data-more-facts="${esc(opts.artistId)}" style="padding:6px 14px;font-size:12.5px;">✦ + Ещё факты</button>`
+                   : `<button type="button" class="ai-gate-inline" data-facts-ai-setup="1">✦ Подключить ИИ для новых фактов →</button>`
+               }
+               <button class="secondary-btn hidden" data-less-facts="1" style="padding:6px 14px;font-size:12.5px;">↑ Меньше</button>
+             </div>`
+          : ""
+      }
     </div>`;
 }
 
 function bindFactsEvents(container, facts, opts = {}) {
   const list = facts || [];
+  const section = container.querySelector(".facts-section") || container;
+  const initialCount = Number(section.dataset.factsInitial ?? list.length);
+
+  function updateLessBtn() {
+    const lessBtn = section.querySelector("[data-less-facts]");
+    if (!lessBtn) return;
+    const hasExtra = section.querySelectorAll(".fact-card.fact-extra").length > 0;
+    lessBtn.classList.toggle("hidden", !hasExtra);
+  }
+
   function bindButtons(root) {
     root.querySelectorAll("[data-fact-idx]").forEach((btn) => {
       if (btn.dataset.factBound) return;
@@ -786,10 +1115,39 @@ function bindFactsEvents(container, facts, opts = {}) {
     });
   }
   bindButtons(container);
+  updateLessBtn();
 
-  const moreBtn = container.querySelector("[data-more-facts]");
-  if (moreBtn) {
+  const aiSetupBtn = section.querySelector("[data-facts-ai-setup]");
+  if (aiSetupBtn && !aiSetupBtn.dataset.bound) {
+    aiSetupBtn.dataset.bound = "1";
+    aiSetupBtn.addEventListener("click", () => {
+      setNowPlayingOpen(false);
+      openSettingsModal(true);
+    });
+  }
+
+  const lessBtn = section.querySelector("[data-less-facts]");
+  if (lessBtn && !lessBtn.dataset.bound) {
+    lessBtn.dataset.bound = "1";
+    lessBtn.addEventListener("click", () => {
+      const strip = section.querySelector(".facts-strip");
+      if (!strip) return;
+      strip.querySelectorAll(".fact-card.fact-extra").forEach((c) => c.remove());
+      if (list.length > initialCount) list.splice(initialCount);
+      updateLessBtn();
+      strip.scrollTo({ left: 0, behavior: "smooth" });
+    });
+  }
+
+  const moreBtn = section.querySelector("[data-more-facts]");
+  if (moreBtn && !moreBtn.dataset.bound) {
+    moreBtn.dataset.bound = "1";
     moreBtn.addEventListener("click", async () => {
+      if (!isAiReady()) {
+        setNowPlayingOpen(false);
+        openSettingsModal(true);
+        return;
+      }
       const aid = moreBtn.dataset.moreFacts;
       if (!aid || moreBtn.disabled) return;
       moreBtn.disabled = true;
@@ -801,14 +1159,15 @@ function bindFactsEvents(container, facts, opts = {}) {
           existing: list.map((x) => x.text),
         });
         const fresh = res.facts || [];
-        const strip = container.querySelector(".facts-strip");
+        const strip = section.querySelector(".facts-strip");
         if (fresh.length && strip) {
           const startIdx = list.length;
           fresh.forEach((f, i) => {
             list.push(f);
-            strip.insertAdjacentHTML("beforeend", renderFactCardHtml(f, startIdx + i));
+            strip.insertAdjacentHTML("beforeend", renderFactCardHtml(f, startIdx + i, true));
           });
           bindButtons(strip);
+          updateLessBtn();
           strip.scrollTo({ left: strip.scrollWidth, behavior: "smooth" });
           showToast(`Добавлено фактов: ${fresh.length}`);
         } else {
@@ -823,18 +1182,77 @@ function bindFactsEvents(container, facts, opts = {}) {
   }
 }
 
-function launchCategoryTag(tag) {
+function launchCategoryTag(tag, seedCtx = null) {
   if (!tag) return;
-  state.waveMode = tag.mode || "balanced";
-  state.waveMood = tag.mood || "any";
-  state.waveActivity = tag.activity || "any";
-  state.waveGenre = tag.genre || "any";
-  state.waveLanguage = tag.language || "any";
-  state.waveSeedArtistId = null;
-  state.waveSeedArtistIds = null;
-  state.waveSeedTrackId = null;
-  state.waveLabel = `Категория · ${tag.label}`;
-  startWave(true);
+  navigate({
+    type: "tag",
+    tag,
+    seedTracks: seedCtx && Array.isArray(seedCtx.tracks) ? seedCtx.tracks.slice(0, 6) : [],
+    seedTitle: seedCtx && seedCtx.title ? seedCtx.title : "",
+  });
+}
+
+async function renderTagView(main, view, myGen = state.viewGen) {
+  const tag = view.tag || { label: "Подборка" };
+  main.innerHTML = `<div class="loading-state">Собираю подборку по тегу «#${esc(tag.label)}»...</div>`;
+  try {
+    const data = await apiPost("/api/tag-playlist", {
+      label: tag.label,
+      mode: tag.mode || "balanced",
+      mood: tag.mood || "any",
+      activity: tag.activity || "any",
+      genre: tag.genre || "any",
+      language: tag.language || "any",
+      seedTracks: view.seedTracks || [],
+      seedTitle: view.seedTitle || "",
+    });
+    if (myGen !== state.viewGen) return;
+    const tracks = data.tracks || [];
+    main.innerHTML = `
+      <div class="detail-head">
+        <div class="detail-cover" style="${data.cover ? `background-image:url('${esc(data.cover)}')` : ""}"></div>
+        <div class="detail-info">
+          <div class="detail-type">Подборка по тегу</div>
+          <div class="detail-title">${esc(data.title || ("#" + tag.label))}</div>
+          <div class="detail-meta">${esc(data.subtitle || "")} · ${tracks.length} треков</div>
+          <div class="detail-actions">
+            <button class="primary-btn" id="btnTagPlayAll">▶ Слушать</button>
+            <button class="secondary-btn" id="btnTagWave">◉ Волна по тегу</button>
+            <button class="secondary-btn" id="btnTagSearch">⌕ Искать «${esc(tag.label)}»</button>
+          </div>
+        </div>
+      </div>
+      <div class="track-list" id="tagTrackList"></div>
+    `;
+    const box = document.getElementById("tagTrackList");
+    box.innerHTML = tracks.length ? buildTrackRowsHtml(tracks, 0) : `<div class="loading-state">Треки по тегу не найдены</div>`;
+    bindTrackRowEvents(box, tracks, `#${tag.label}`, { sourceView: view });
+    document.getElementById("btnTagPlayAll").addEventListener("click", () => {
+      if (!tracks.length) return;
+      state.waveActive = false;
+      state.waveSourceView = view;
+      state.waveLabel = `#${tag.label}`;
+      playQueue(tracks, 0);
+    });
+    document.getElementById("btnTagWave").addEventListener("click", () => {
+      state.waveMode = tag.mode || "balanced";
+      state.waveMood = tag.mood || "any";
+      state.waveActivity = tag.activity || "any";
+      state.waveGenre = tag.genre || "any";
+      state.waveLanguage = tag.language || "any";
+      state.waveSeedArtistId = null;
+      state.waveSeedArtistIds = null;
+      state.waveSeedTrackId = tracks[0] ? tracks[0].id : null;
+      state.waveLabel = `Волна · #${tag.label}`;
+      startWave(true);
+    });
+    document.getElementById("btnTagSearch").addEventListener("click", () => {
+      document.getElementById("globalSearch").value = tag.label;
+      navigate({ type: "search", query: tag.label });
+    });
+  } catch (e) {
+    main.innerHTML = `<div class="loading-state">Ошибка: ${esc(e.message)}</div>`;
+  }
 }
 
 function renderTagsHtml(tags) {
@@ -842,12 +1260,12 @@ function renderTagsHtml(tags) {
   return `<div class="fc-tags">${tags.map((t, i) => `<button class="fc-tag" data-tag-idx="${i}">${esc(t.label)}</button>`).join("")}</div>`;
 }
 
-function bindTagsEvents(container, tags) {
+function bindTagsEvents(container, tags, seedCtx = null) {
   if (!tags || !tags.length) return;
   container.querySelectorAll("[data-tag-idx]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      launchCategoryTag(tags[Number(btn.dataset.tagIdx)]);
+      launchCategoryTag(tags[Number(btn.dataset.tagIdx)], seedCtx);
     });
   });
 }
@@ -1037,7 +1455,7 @@ function mountInfiniteFeed(main, listEl, loaderEl, viewType) {
           if (e.target.closest(".fc-tag")) return;
           openCardTarget(item, false);
         });
-        bindTagsEvents(card, item.tags);
+        bindTagsEvents(card, item.tags, { tracks: slides, title: item.title });
         listEl.appendChild(card);
       }
     } catch (e) {}
@@ -1191,9 +1609,19 @@ async function renderCollection(main, myGen = state.viewGen) {
         }
         if (e.target.dataset.topArt !== undefined) {
           e.stopPropagation();
-          if (t.artistIds && t.artistIds[0]) { navigate({ type: "artist", id: t.artistIds[0] }); return; }
+          const list = getArtistsListForItem(t);
+          if (list.length > 1 || (list.length === 1 && !String(t.artists || "").includes(","))) {
+            openArtistOrPicker(e, t, false);
+            return;
+          }
           const info = await fetchTrackInfo(t.id);
+          if (info && info.artistsList && info.artistsList.length) {
+            t.artistsList = info.artistsList;
+            openArtistOrPicker(e, t, false);
+            return;
+          }
           if (info && info.artistId) { navigate({ type: "artist", id: info.artistId }); return; }
+          if (list.length) openArtistOrPicker(e, t, false);
           return;
         }
         state.waveActive = false;
@@ -1235,36 +1663,125 @@ async function downloadTrackAction(tr) {
   }
 }
 
+function formatHistoryDayLabel(dateStr) {
+  if (!dateStr || dateStr === "earlier") return "Ранее";
+  const today = new Date();
+  const yest = new Date(today.getTime() - 86400000);
+  const tStr = today.toLocaleDateString("sv-SE");
+  const yStr = yest.toLocaleDateString("sv-SE");
+  if (dateStr === tStr) return "Сегодня";
+  if (dateStr === yStr) return "Вчера";
+  const parts = dateStr.split("-");
+  if (parts.length === 3) {
+    const dt = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    if (!isNaN(dt.getTime())) {
+      const sameYear = dt.getFullYear() === today.getFullYear();
+      return dt.toLocaleDateString("ru-RU", sameYear ? { day: "numeric", month: "long" } : { day: "numeric", month: "long", year: "numeric" });
+    }
+  }
+  return dateStr;
+}
+
+let historyLegacyMigrated = false;
+
 async function renderHistoryView(main, myGen = state.viewGen) {
-  main.innerHTML = `<div class="loading-state">Загружаю историю прослушиваний (ПК + телефон)...</div>`;
+  main.innerHTML = `<div class="loading-state">Загружаю полную историю прослушиваний (ПК + телефон)...</div>`;
   try {
-    const sync = await apiGet("/api/sync-history");
-    if (myGen !== state.viewGen) return;
-    const cloudTracks = sync.tracks || [];
-    const pcTracks = loadPcHistory();
-    const seen = new Set();
-    const tracks = [];
-    for (const tr of [...cloudTracks, ...pcTracks]) {
-      if (tr && tr.id && !seen.has(String(tr.id))) {
-        seen.add(String(tr.id));
-        tracks.push(tr);
+    if (!historyLegacyMigrated) {
+      historyLegacyMigrated = true;
+      const legacy = loadPcHistory();
+      if (legacy.length) {
+        await apiPost("/api/history/import", { tracks: legacy }).catch(() => {});
       }
     }
+    const sync = await apiGet("/api/sync-history?limit=1500");
+    if (myGen !== state.viewGen) return;
+    const allTracks = (sync.tracks || []).map((t) => ({
+      ...t,
+      date: t.date || (t.playedAt && t.playedAt.length >= 10 ? t.playedAt.slice(0, 10) : "earlier"),
+    }));
+
+    const dayOrder = [];
+    const byDay = new Map();
+    for (const tr of allTracks) {
+      const d = tr.date || "earlier";
+      if (!byDay.has(d)) {
+        byDay.set(d, []);
+        dayOrder.push(d);
+      }
+      byDay.get(d).push(tr);
+    }
+
+    let activeDay = "all";
     main.innerHTML = `
       <div class="section-head">
         <div style="display:flex;align-items:center;gap:12px;">
           <button class="secondary-btn" id="btnBackColHist">← Коллекция</button>
-          <h2 class="section-title" style="margin:0;">История прослушиваний (${tracks.length})</h2>
+          <h2 class="section-title" style="margin:0;">История прослушиваний (${allTracks.length})</h2>
         </div>
         <button class="primary-btn" id="btnPlayHistAll">▶ Слушать всё</button>
       </div>
-      <div class="track-list" id="histTrackList"></div>
+      ${
+        dayOrder.length > 1
+          ? `<div class="history-day-chips" id="histDayChips">
+               <button class="chip active" data-hday="all">Все дни (${allTracks.length})</button>
+               ${dayOrder.slice(0, 14).map((d) => `<button class="chip" data-hday="${esc(d)}">${esc(formatHistoryDayLabel(d))} (${byDay.get(d).length})</button>`).join("")}
+             </div>`
+          : ""
+      }
+      <div id="histDaysWrap"></div>
     `;
-    const box = document.getElementById("histTrackList");
-    box.innerHTML = tracks.length ? buildTrackRowsHtml(tracks, 0) : `<div class="loading-state">История пуста</div>`;
-    bindTrackRowEvents(box, tracks, "История прослушиваний", { sourceView: { type: "history" } });
+
+    function paintHistory() {
+      const wrap = document.getElementById("histDaysWrap");
+      if (!allTracks.length) {
+        wrap.innerHTML = `<div class="loading-state">История пуста</div>`;
+        return;
+      }
+      const daysToShow = activeDay === "all" ? dayOrder : dayOrder.filter((d) => d === activeDay);
+      wrap.innerHTML = daysToShow
+        .map((d) => {
+          const list = byDay.get(d) || [];
+          return `
+            <div class="history-day-section" data-day-sec="${esc(d)}">
+              <div class="history-day-head">
+                <span>${esc(formatHistoryDayLabel(d))}</span>
+                <span class="history-day-count">${list.length} треков</span>
+              </div>
+              <div class="track-list" data-day-list="${esc(d)}">${buildTrackRowsHtml(list, 0)}</div>
+            </div>
+          `;
+        })
+        .join("");
+
+      daysToShow.forEach((d) => {
+        const list = byDay.get(d) || [];
+        const box = wrap.querySelector(`[data-day-list="${CSS.escape(d)}"]`);
+        if (box) bindTrackRowEvents(box, list, `История · ${formatHistoryDayLabel(d)}`, { sourceView: { type: "history" } });
+      });
+    }
+
+    paintHistory();
+    const chipsWrap = document.getElementById("histDayChips");
+    if (chipsWrap) {
+      chipsWrap.querySelectorAll("[data-hday]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeDay = btn.dataset.hday;
+          chipsWrap.querySelectorAll("[data-hday]").forEach((b) => b.classList.toggle("active", b.dataset.hday === activeDay));
+          paintHistory();
+        });
+      });
+    }
     document.getElementById("btnBackColHist").addEventListener("click", () => navigate({ type: "collection" }));
-    document.getElementById("btnPlayHistAll").addEventListener("click", () => { if (tracks.length) { state.waveActive = false; state.waveSourceView = { type: "history" }; state.waveLabel = "История"; playQueue(tracks, 0); } });
+    document.getElementById("btnPlayHistAll").addEventListener("click", () => {
+      const list = activeDay === "all" ? allTracks : (byDay.get(activeDay) || []);
+      if (list.length) {
+        state.waveActive = false;
+        state.waveSourceView = { type: "history" };
+        state.waveLabel = "История";
+        playQueue(list, 0);
+      }
+    });
   } catch (e) {
     main.innerHTML = `<div class="loading-state">Ошибка: ${esc(e.message)}</div>`;
   }
@@ -1395,7 +1912,25 @@ function bindSynthesisBox(main, prefix = "rec") {
     if (picked.length < 2) { showToast("Выбери 2 артистов для синтеза"); return; }
     showToast(`Синтезирую: ${picked[0].title} × ${picked[1].title}...`);
     try {
-      const res = await apiPost("/api/synthesis", { artist1Id: picked[0].id, artist2Id: picked[1].id });
+      const afCompact = {};
+      if (state.djAnalysisCache) {
+        for (const [tid, af] of Object.entries(state.djAnalysisCache)) {
+          if (af && af.energy !== undefined) {
+            afCompact[tid] = {
+              energy: af.energy,
+              brightness: af.brightness,
+              bpm: af.bpm,
+              introEnergy: af.introEnergy,
+              outroEnergy: af.outroEnergy,
+            };
+          }
+        }
+      }
+      const res = await apiPost("/api/synthesis", {
+        artist1Id: picked[0].id,
+        artist2Id: picked[1].id,
+        audioFeatures: afCompact,
+      });
       navigate({ type: "mix", id: res.id });
     } catch (e) {
       showToast("Ошибка синтеза: " + e.message);
@@ -1412,20 +1947,24 @@ async function renderMix(main, mixId, forceRefresh = false, myGen = state.viewGe
     const coverHtml = data.cover2
       ? `<div class="detail-cover split-cover"><div class="split-cover-half" style="${data.cover ? `background-image:url('${esc(data.cover)}')` : ""}"></div><div class="split-cover-half" style="background-image:url('${esc(data.cover2)}')"></div></div>`
       : `<div class="detail-cover" style="${data.cover ? `background-image:url('${esc(data.cover)}')` : ""}"></div>`;
+    const mixBg = data.cover || (tracks[0] && tracks[0].cover) || "";
     main.innerHTML = `
-      <div class="detail-header">
-        ${coverHtml}
-        <div class="detail-info">
-          <div class="detail-type">Персональная подборка</div>
-          <div class="detail-title">${esc(data.title)}</div>
-          <div class="detail-meta">${esc(data.subtitle)} · ${tracks.length} треков</div>
-          ${data.tags && data.tags.length ? `<div class="detail-tags" id="mixTagsWrap">${data.tags.map((t, i) => `<button class="fc-tag" data-tag-idx="${i}">${esc(t.label)}</button>`).join("")}</div>` : ""}
-          <div class="detail-actions">
-            <button class="primary-btn" id="btnPlayMix">▶ Слушать</button>
-            ${data.artistIds && data.artistIds.length === 2 ? `<button class="secondary-btn" id="btnMixSynthWave">◉ Бесконечная волна</button>` : ""}
-            <button class="secondary-btn" id="btnShuffleMix">⇄ Перемешать</button>
-            <button class="secondary-btn" id="btnRefreshMix">↻ Обновить</button>
-            <button class="secondary-btn" id="btnSaveMixPl">+ Сохранить как плейлист</button>
+      <div class="artist-hero">
+        ${mixBg ? `<div class="artist-hero-bg" style="background-image:url('${esc(mixBg)}')"></div>` : ""}
+        <div class="detail-header">
+          ${coverHtml}
+          <div class="detail-info">
+            <div class="detail-type">Персональная подборка</div>
+            <div class="detail-title">${esc(data.title)}</div>
+            <div class="detail-meta">${esc(data.subtitle)} · ${tracks.length} треков</div>
+            ${data.tags && data.tags.length ? `<div class="detail-tags" id="mixTagsWrap">${data.tags.map((t, i) => `<button class="fc-tag" data-tag-idx="${i}">${esc(t.label)}</button>`).join("")}</div>` : ""}
+            <div class="detail-actions">
+              <button class="primary-btn" id="btnPlayMix">▶ Слушать</button>
+              ${data.artistIds && data.artistIds.length === 2 ? `<button class="secondary-btn" id="btnMixSynthWave">◉ Бесконечная волна</button>` : ""}
+              <button class="secondary-btn" id="btnShuffleMix">⇄ Перемешать</button>
+              <button class="secondary-btn" id="btnRefreshMix">↻ Обновить</button>
+              <button class="secondary-btn" id="btnSaveMixPl">+ Сохранить как плейлист</button>
+            </div>
           </div>
         </div>
       </div>
@@ -1435,7 +1974,7 @@ async function renderMix(main, mixId, forceRefresh = false, myGen = state.viewGe
     box.innerHTML = buildTrackRowsHtml(tracks, 0);
     bindTrackRowEvents(box, tracks, data.title, { sourceView: { type: "mix", id: mixId } });
     const mtWrap = document.getElementById("mixTagsWrap");
-    if (mtWrap && data.tags) bindTagsEvents(mtWrap, data.tags);
+    if (mtWrap && data.tags) bindTagsEvents(mtWrap, data.tags, { tracks: tracks.slice(0, 6), title: data.title });
 
     document.getElementById("btnPlayMix").addEventListener("click", () => {
       state.waveActive = false;
@@ -1612,11 +2151,11 @@ async function renderRecommendations(main, forceRefresh = false, myGen = state.v
            <div class="recent-strip">
              ${state.newReleases
                .map(
-                 (r) => `
+                 (r, idx) => `
                <div class="recent-card" data-home-rel="${esc(r.id)}">
                  <div class="recent-cover" style="${r.image ? `background-image:url('${esc(r.image)}')` : ""}"></div>
                  <div class="card-title">${esc(r.title)}</div>
-                 <div class="card-sub">${esc(r.artists)}${r.date ? " · " + esc(r.date.slice(0, 4)) : ""}</div>
+                 <div class="card-sub"><span class="card-sub-artist" data-rel-ar-idx="${idx}" title="Перейти к исполнителю">${esc(r.artists)}</span>${r.date ? " · " + esc(r.date.slice(0, 4)) : ""}</div>
                </div>`
                )
                .join("")}
@@ -1628,6 +2167,136 @@ async function renderRecommendations(main, forceRefresh = false, myGen = state.v
   document.getElementById("btnRefreshRecs").addEventListener("click", () => renderRecommendations(main, true));
   bindSynthesisBox(main, "rec");
   bindHomeRecsEvents(main);
+}
+
+function getArtistsListForItem(item) {
+  if (!item) return [];
+  if (Array.isArray(item.artistsList) && item.artistsList.length) {
+    return item.artistsList.filter((a) => a && a.id && a.title);
+  }
+  const ids = Array.isArray(item.artistIds) ? item.artistIds.filter(Boolean) : [];
+  const names = String(item.artists || "").split(/\s*,\s*/).filter(Boolean);
+  if (ids.length > 1) {
+    return ids.map((id, idx) => ({ id: String(id), title: names[idx] || names[0] || "Исполнитель" }));
+  }
+  if (ids.length === 1) {
+    return [{ id: String(ids[0]), title: names[0] || item.artists || "Исполнитель" }];
+  }
+  return [];
+}
+
+function openArtistOrPicker(e, item, closeNp = false) {
+  if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+  const list = getArtistsListForItem(item);
+  if (!list.length) return false;
+  if (list.length === 1) {
+    if (closeNp) setNowPlayingOpen(false);
+    navigate({ type: "artist", id: list[0].id });
+    return true;
+  }
+  const menu = document.getElementById("ctxMenu");
+  if (!menu) {
+    if (closeNp) setNowPlayingOpen(false);
+    navigate({ type: "artist", id: list[0].id });
+    return true;
+  }
+  menu.classList.add("artist-picker-menu");
+  menu.innerHTML =
+    `<div style="padding:6px 12px;font-size:11.5px;font-weight:700;color:var(--text-dim);text-transform:uppercase;letter-spacing:0.5px;">Выбери исполнителя</div>` +
+    list.map((a, i) => `<button class="ctx-item" data-pick-ar="${i}">♪ ${esc(a.title)}</button>`).join("");
+  menu.classList.remove("hidden");
+  const mw = 230, mh = Math.min(320, 44 + list.length * 38);
+  const cx = (e && typeof e.clientX === "number") ? e.clientX : window.innerWidth / 2;
+  const cy = (e && typeof e.clientY === "number") ? e.clientY : window.innerHeight / 2;
+  menu.style.left = Math.max(8, Math.min(cx, window.innerWidth - mw - 12)) + "px";
+  menu.style.top = Math.max(8, Math.min(cy, window.innerHeight - mh - 12)) + "px";
+  menu.querySelectorAll("[data-pick-ar]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      menu.classList.add("hidden");
+      const chosen = list[Number(btn.dataset.pickAr)];
+      if (chosen) {
+        if (closeNp) setNowPlayingOpen(false);
+        navigate({ type: "artist", id: chosen.id });
+      }
+    });
+  });
+  return true;
+}
+
+let activeAutoLoadObserver = null;
+function attachAutoLoadMore(sentinelEl, onLoadMore) {
+  if (activeAutoLoadObserver) {
+    activeAutoLoadObserver.disconnect();
+    activeAutoLoadObserver = null;
+  }
+  if (!sentinelEl || typeof IntersectionObserver === "undefined") return;
+  let busy = false;
+  const root = document.getElementById("mainContent") || null;
+  activeAutoLoadObserver = new IntersectionObserver(
+    async (entries) => {
+      if (busy) return;
+      if (entries.some((en) => en.isIntersecting)) {
+        busy = true;
+        try { await onLoadMore(); } catch (e) {}
+        busy = false;
+      }
+    },
+    { root, rootMargin: "360px 0px" }
+  );
+  activeAutoLoadObserver.observe(sentinelEl);
+}
+
+function bindRecentTrackCards(main) {
+  main.querySelectorAll("[data-rt-idx]").forEach((card) => {
+    const idx = Number(card.dataset.rtIdx);
+    const tr = state.recentTracks[idx];
+    const waveBtn = card.querySelector("[data-rt-wave]");
+    const playBtn = card.querySelector("[data-rt-play]");
+    const titleEl = card.querySelector(".card-title");
+    const subEl = card.querySelector(".card-sub");
+
+    if (waveBtn) {
+      waveBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const tid = waveBtn.dataset.rtWave || (tr && tr.id);
+        const ttl = waveBtn.dataset.rtTitle || (tr && tr.title) || "";
+        if (tid) startTrackWave(tid, ttl);
+      });
+    }
+    if (playBtn) {
+      playBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        state.waveActive = false;
+        state.waveLabel = "Недавно слушали";
+        playQueue(state.recentTracks, idx);
+      });
+    }
+    if (titleEl && tr && tr.releaseId) {
+      titleEl.style.cursor = "pointer";
+      titleEl.title = "Открыть альбом";
+      titleEl.addEventListener("click", (e) => {
+        e.stopPropagation();
+        navigate({ type: "release", id: tr.releaseId });
+      });
+    }
+    if (subEl && tr && getArtistsListForItem(tr).length) {
+      subEl.style.cursor = "pointer";
+      subEl.title = "Перейти к исполнителю";
+      subEl.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openArtistOrPicker(e, tr, false);
+      });
+    }
+    card.addEventListener("click", (e) => {
+      if (e.target.closest("[data-rt-wave]") || e.target.closest("[data-rt-play]")) return;
+      state.waveActive = false;
+      state.waveLabel = "Недавно слушали";
+      playQueue(state.recentTracks, idx);
+    });
+  });
 }
 
 function bindHomeRecsEvents(main) {
@@ -1666,26 +2335,43 @@ function bindHomeRecsEvents(main) {
 
   main.querySelectorAll("[data-mix-id]").forEach((card) => {
     card.addEventListener("click", () => {
-      navigate({ type: "mix", id: card.dataset.mixId });
-    });
-  });
-
-  main.querySelectorAll("[data-rt-idx]").forEach((card) => {
-    card.addEventListener("click", (e) => {
-      if (e.target.dataset.rtWave) {
-        e.stopPropagation();
-        startTrackWave(e.target.dataset.rtWave, e.target.dataset.rtTitle);
+      const mid = card.dataset.mixId;
+      const m = (state.dailyMixes || []).find((x) => x.id === mid);
+      if (m && m.isWave && m.seedArtistId) {
+        state.waveMode = m.mode || "balanced";
+        state.waveMood = "any";
+        state.waveActivity = "any";
+        state.waveGenre = "any";
+        state.waveLanguage = "any";
+        state.waveEra = "any";
+        state.waveSeedArtistId = m.seedArtistId;
+        state.waveSeedArtistIds = null;
+        state.waveSeedQueries = null;
+        state.waveSeedTrackId = null;
+        state.waveLabel = m.title || "Волна по артисту";
+        startWave(true);
         return;
       }
-      const idx = Number(card.dataset.rtIdx);
-      state.waveActive = false;
-      state.waveLabel = "Недавно слушали";
-      playQueue(state.recentTracks, idx);
+      navigate({ type: "mix", id: mid });
     });
   });
 
+  bindRecentTrackCards(main);
+
   main.querySelectorAll("[data-home-rel]").forEach((card) => {
-    card.addEventListener("click", () => navigate({ type: "release", id: card.dataset.homeRel }));
+    const arEl = card.querySelector("[data-rel-ar-idx]");
+    if (arEl) {
+      arEl.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const rel = state.newReleases[Number(arEl.dataset.relArIdx)];
+        if (rel && openArtistOrPicker(e, rel, false)) return;
+        if (rel && rel.artists) navigate({ type: "search", query: rel.artists });
+      });
+    }
+    card.addEventListener("click", (e) => {
+      if (e.target.closest("[data-rel-ar-idx]")) return;
+      navigate({ type: "release", id: card.dataset.homeRel });
+    });
   });
 }
 
@@ -1807,16 +2493,7 @@ function renderHome(main) {
       </div>
     </section>
 
-    <div class="prompt-wave-box">
-      <div style="font-size:15px;font-weight:700;">✦ Своя волна по описанию</div>
-      <div class="prompt-wave-row">
-        <input class="prompt-wave-input" id="homePromptInput" placeholder="Например: катка в валорант, грущу на работе, ночная поездка..." />
-        <button class="primary-btn" id="btnHomePromptGo" style="padding:10px 22px;">Запустить</button>
-      </div>
-      <div class="prompt-wave-presets">
-        ${renderPromptPresetsHtml()}
-      </div>
-    </div>
+    ${renderPromptWaveCardHtml("home")}
 
     ${renderSynthesisBoxHtml("home")}
 
@@ -1890,11 +2567,11 @@ function renderHome(main) {
            <div class="recent-strip">
              ${state.newReleases
                .map(
-                 (r) => `
+                 (r, idx) => `
                <div class="recent-card" data-home-rel="${esc(r.id)}">
                  <div class="recent-cover" style="${r.image ? `background-image:url('${esc(r.image)}')` : ""}"></div>
                  <div class="card-title">${esc(r.title)}</div>
-                 <div class="card-sub">${esc(r.artists)}${r.date ? " · " + esc(r.date.slice(0, 4)) : ""}</div>
+                 <div class="card-sub"><span class="card-sub-artist" data-rel-ar-idx="${idx}" title="Перейти к исполнителю">${esc(r.artists)}</span>${r.date ? " · " + esc(r.date.slice(0, 4)) : ""}</div>
                </div>`
                )
                .join("")}
@@ -1940,13 +2617,7 @@ function renderHome(main) {
   const allPlHead = document.getElementById("openAllPlaylistsHead");
   if (allPlHead) allPlHead.addEventListener("click", () => navigate({ type: "playlists" }));
 
-  const hpInp = document.getElementById("homePromptInput");
-  const hpBtn = document.getElementById("btnHomePromptGo");
-  if (hpInp && hpBtn) {
-    hpBtn.addEventListener("click", () => { if (hpInp.value.trim()) startPromptWave(hpInp.value.trim()); });
-    hpInp.addEventListener("keydown", (e) => { if (e.key === "Enter" && hpInp.value.trim()) startPromptWave(hpInp.value.trim()); });
-  }
-  main.querySelectorAll("[data-pw]").forEach((b) => b.addEventListener("click", () => startPromptWave(b.dataset.pw)));
+  bindPromptWaveCard(main, "home", () => renderHome(main));
   bindSynthesisBox(main, "home");
 
   document.getElementById("btnHeroWave").addEventListener("click", () => {
@@ -2049,26 +2720,43 @@ function renderHome(main) {
 
   main.querySelectorAll("[data-mix-id]").forEach((card) => {
     card.addEventListener("click", () => {
-      navigate({ type: "mix", id: card.dataset.mixId });
-    });
-  });
-
-  main.querySelectorAll("[data-rt-idx]").forEach((card) => {
-    card.addEventListener("click", (e) => {
-      if (e.target.dataset.rtWave) {
-        e.stopPropagation();
-        startTrackWave(e.target.dataset.rtWave, e.target.dataset.rtTitle);
+      const mid = card.dataset.mixId;
+      const m = (state.dailyMixes || []).find((x) => x.id === mid);
+      if (m && m.isWave && m.seedArtistId) {
+        state.waveMode = m.mode || "balanced";
+        state.waveMood = "any";
+        state.waveActivity = "any";
+        state.waveGenre = "any";
+        state.waveLanguage = "any";
+        state.waveEra = "any";
+        state.waveSeedArtistId = m.seedArtistId;
+        state.waveSeedArtistIds = null;
+        state.waveSeedQueries = null;
+        state.waveSeedTrackId = null;
+        state.waveLabel = m.title || "Волна по артисту";
+        startWave(true);
         return;
       }
-      const idx = Number(card.dataset.rtIdx);
-      state.waveActive = false;
-      state.waveLabel = "Недавно слушали";
-      playQueue(state.recentTracks, idx);
+      navigate({ type: "mix", id: mid });
     });
   });
 
+  bindRecentTrackCards(main);
+
   main.querySelectorAll("[data-home-rel]").forEach((card) => {
-    card.addEventListener("click", () => navigate({ type: "release", id: card.dataset.homeRel }));
+    const arEl = card.querySelector("[data-rel-ar-idx]");
+    if (arEl) {
+      arEl.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const rel = state.newReleases[Number(arEl.dataset.relArIdx)];
+        if (rel && openArtistOrPicker(e, rel, false)) return;
+        if (rel && rel.artists) navigate({ type: "search", query: rel.artists });
+      });
+    }
+    card.addEventListener("click", (e) => {
+      if (e.target.closest("[data-rel-ar-idx]")) return;
+      navigate({ type: "release", id: card.dataset.homeRel });
+    });
   });
 
   main.querySelectorAll("[data-open-pl]").forEach((card) => {
@@ -2082,7 +2770,7 @@ function renderHome(main) {
 const EQ_FREQS = [60, 170, 310, 600, 1000, 3000, 6000, 12000, 14000, 16000];
 const EQ_LABELS = ["60", "170", "310", "600", "1k", "3k", "6k", "12k", "14k", "16k"];
 const EQ_PRESETS = {
-  yandex_mine: { name: "Мой Яндекс EQ", preamp: -12, gains: [12, 7.5, 1, 0, 0, -2.5, -3.5, 1, 2, 4.5] },
+  yandex_mine: { name: "by 666:ユキ", preamp: -12, gains: [12, 7.5, 1, 0, 0, -2.5, -3.5, 1, 2, 4.5] },
   flat: { name: "Ровный", preamp: 0, gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
   bass: { name: "Bass Boost", preamp: -6, gains: [7.5, 5.5, 3, 1, 0, 0, 0, 1, 1, 1] },
   phonk: { name: "Фонк", preamp: -7, gains: [8.5, 6, 2, -1, 0, 2, 3, 4, 3, 3] },
@@ -2148,12 +2836,22 @@ function ensureWebAudioEQ() {
   }
 }
 
-function getBassEnergy() {
-  if (!analyserNode || !analyserData || audio.paused) return 0;
+function getAudioBands() {
+  if (!analyserNode || !analyserData || audio.paused) return { bass: 0, mid: 0, high: 0 };
   analyserNode.getByteFrequencyData(analyserData);
-  let sum = 0;
-  for (let i = 0; i < 8; i++) sum += analyserData[i];
-  return sum / (8 * 255); // 0..1
+  let bSum = 0, mSum = 0, hSum = 0;
+  for (let i = 0; i < 6; i++) bSum += analyserData[i];
+  for (let i = 6; i < 20; i++) mSum += analyserData[i];
+  for (let i = 20; i < 48; i++) hSum += analyserData[i];
+  return {
+    bass: bSum / (6 * 255),
+    mid: mSum / (14 * 255),
+    high: hSum / (28 * 255),
+  };
+}
+
+function getBassEnergy() {
+  return getAudioBands().bass;
 }
 
 function applyEqNodes() {
@@ -2181,14 +2879,14 @@ function buildTrackRowsHtml(tracks, startIdx = 0, opts = {}) {
       const isSelected = state.selectedTrackIds.has(tr.id);
       const artistId = tr.artistIds && tr.artistIds[0] ? tr.artistIds[0] : "";
       return `
-      <div class="track-row ${isPlaying ? "playing" : ""} ${isSelected ? "selected" : ""} ${editable ? "has-remove" : ""}" ${editable ? 'draggable="true"' : ""} data-tidx="${startIdx + i}" data-tid="${esc(tr.id)}">
+      <div class="track-row ${isPlaying ? "playing" : ""} ${isSelected ? "selected" : ""} ${editable ? "has-remove" : ""}" ${editable ? 'data-draggable="1"' : ""} data-tidx="${startIdx + i}" data-tid="${esc(tr.id)}">
         <div class="tr-num-wrap">
           <span class="tr-num tr-num-text">${isPlaying && state.playing ? "▶" : startIdx + i + 1}</span>
           <input type="checkbox" class="tr-check" data-check-tid="${esc(tr.id)}" ${isSelected ? "checked" : ""} title="Выбрать трек (Shift/Ctrl для нескольких)" />
         </div>
         <div class="tr-cover" style="${tr.cover ? `background-image:url('${esc(tr.cover)}')` : ""}"></div>
         <div class="tr-main">
-          <div class="tr-title">${esc(tr.title)}</div>
+          <div class="tr-title">${tr.releaseId ? `<span class="tr-title-link" data-release-id="${esc(tr.releaseId)}" title="Открыть альбом / релиз">${esc(tr.title)}</span>` : esc(tr.title)}</div>
           <div class="tr-artist"><span class="tr-artist-link" data-artist-id="${esc(artistId)}">${esc(tr.artists)}</span></div>
         </div>
         <div>${tr.hasFlac ? '<span class="flac-badge">FLAC</span>' : ""}</div>
@@ -2200,11 +2898,278 @@ function buildTrackRowsHtml(tracks, startIdx = 0, opts = {}) {
     .join("");
 }
 
+let suppressClickAfterDragUntil = 0;
+
+function flashDroppedRows(container, ids) {
+  if (!container || !ids || !ids.length) return;
+  const idSet = new Set(ids.map(String));
+  container.querySelectorAll(".track-row, .queue-item").forEach((r) => {
+    if (idSet.has(String(r.dataset.tid || r.dataset.qtid || ""))) {
+      r.classList.remove("just-dropped");
+      void r.offsetWidth;
+      r.classList.add("just-dropped");
+    }
+  });
+}
+
+/**
+ * Universal buttery-smooth pointer-based drag-and-drop for playlists, likes, and queues.
+ * Zero HTML5 drag glitches, zero phantom :hover, live rAF target recalculation while auto-scrolling!
+ */
+function attachSmoothListDrag(container, cfg) {
+  const {
+    rowSelector = ".track-row",
+    idxAttr = "tidx",
+    scrollEl = document.getElementById("mainContent"),
+    getItem,
+    isMultiSelected,
+    getMultiCount,
+    markDraggingRows,
+    onDropAt,
+  } = cfg;
+
+  let active = null; // { srcIdx, srcRow, startX, startY, curX, curY, started, ghostEl, activeDropRow, activeDropAfter, rafId, lastTs }
+
+  function clearDropLine() {
+    if (active && active.activeDropRow) {
+      active.activeDropRow.classList.remove("drag-over-top", "drag-over-bottom");
+      active.activeDropRow = null;
+    }
+  }
+
+  function findTargetRowAt(clientY) {
+    const rows = container.querySelectorAll(rowSelector);
+    if (!rows.length) return null;
+    let bestRow = null;
+    let bestAfter = false;
+    let minDist = Infinity;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const rect = r.getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      if (clientY >= rect.top && clientY <= rect.bottom) {
+        return { row: r, after: (clientY - rect.top) > rect.height / 2 };
+      }
+      const dist = clientY < rect.top ? rect.top - clientY : clientY - rect.bottom;
+      if (dist < minDist) {
+        minDist = dist;
+        bestRow = r;
+        bestAfter = clientY > rect.bottom;
+      }
+    }
+    return bestRow ? { row: bestRow, after: bestAfter } : null;
+  }
+
+  function updateDropTarget() {
+    if (!active || !active.started) return;
+    const hit = findTargetRowAt(active.curY);
+    if (!hit) {
+      clearDropLine();
+      return;
+    }
+    if (active.activeDropRow !== hit.row || active.activeDropAfter !== hit.after) {
+      clearDropLine();
+      active.activeDropRow = hit.row;
+      active.activeDropAfter = hit.after;
+      hit.row.classList.add(hit.after ? "drag-over-bottom" : "drag-over-top");
+    }
+  }
+
+  function frameStep(ts) {
+    if (!active || !active.started) return;
+    const dt = active.lastTs ? Math.min(40, Math.max(4, ts - active.lastTs)) / 16.67 : 1;
+    active.lastTs = ts;
+
+    if (scrollEl) {
+      const rect = scrollEl.getBoundingClientRect();
+      const edgeZone = Math.min(155, Math.max(85, rect.height * 0.24));
+      let speed = 0;
+      if (active.curY > rect.bottom - edgeZone) {
+        const ratio = Math.min(1.6, Math.max(0, (active.curY - (rect.bottom - edgeZone)) / edgeZone));
+        speed = 2.6 + ratio * ratio * 15.5;
+      } else if (active.curY < rect.top + edgeZone) {
+        const ratio = Math.min(1.6, Math.max(0, ((rect.top + edgeZone) - active.curY) / edgeZone));
+        speed = -(2.6 + ratio * ratio * 15.5);
+      }
+      if (speed !== 0) {
+        scrollEl.scrollTop += speed * dt;
+      }
+    }
+
+    updateDropTarget();
+    active.rafId = requestAnimationFrame(frameStep);
+  }
+
+  function cleanup() {
+    if (!active) return;
+    if (active.rafId) cancelAnimationFrame(active.rafId);
+    clearDropLine();
+    document.body.classList.remove("is-dragging-track");
+    container.querySelectorAll(".dragging").forEach((el) => el.classList.remove("dragging"));
+    if (active.ghostEl) active.ghostEl.remove();
+    window.removeEventListener("mousemove", onMove, true);
+    window.removeEventListener("mouseup", onUp, true);
+    window.removeEventListener("keydown", onKey, true);
+    active = null;
+  }
+
+  function onKey(e) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      cleanup();
+    }
+  }
+
+  function onMove(e) {
+    if (!active) return;
+    active.curX = e.clientX;
+    active.curY = e.clientY;
+    if (!active.started) {
+      if (Math.hypot(active.curX - active.startX, active.curY - active.startY) < 6) return;
+      active.started = true;
+      document.body.classList.add("is-dragging-track");
+      const item = getItem ? getItem(active.srcIdx) : null;
+      const multi = isMultiSelected ? isMultiSelected(active.srcIdx, active.srcRow) : false;
+      if (markDraggingRows) markDraggingRows(active.srcRow, multi);
+      else active.srcRow.classList.add("dragging");
+
+      const ghost = document.createElement("div");
+      ghost.className = "drag-ghost-pill";
+      const covStyle = item && item.cover ? `background-image:url('${esc(item.cover)}')` : "";
+      const cnt = multi && getMultiCount ? getMultiCount() : 0;
+      ghost.innerHTML = `<div class="dg-cov" style="${covStyle}"></div><div class="dg-txt">${esc(item ? item.title : "Трек")}</div>${cnt > 1 ? `<div class="dg-cnt">${cnt}</div>` : ""}`;
+      document.body.appendChild(ghost);
+      active.ghostEl = ghost;
+      active.lastTs = 0;
+      active.rafId = requestAnimationFrame(frameStep);
+    }
+    e.preventDefault();
+    if (active.ghostEl) {
+      const gx = Math.min(window.innerWidth - 220, Math.max(8, active.curX + 14));
+      const gy = Math.min(window.innerHeight - 48, Math.max(8, active.curY - 22));
+      active.ghostEl.style.transform = `translate3d(${gx}px, ${gy}px, 0)`;
+    }
+    updateDropTarget();
+  }
+
+  function onUp(e) {
+    if (!active) return;
+    const wasStarted = active.started;
+    const srcIdx = active.srcIdx;
+    const dropRow = active.activeDropRow;
+    const dropAfter = active.activeDropAfter;
+    cleanup();
+    if (wasStarted) {
+      suppressClickAfterDragUntil = Date.now() + 180;
+      e.preventDefault();
+      if (dropRow) {
+        const targetIdx = Number(dropRow.dataset[idxAttr]);
+        if (!isNaN(targetIdx) && onDropAt) onDropAt(srcIdx, targetIdx, dropAfter);
+      }
+    }
+  }
+
+  return function bindRowDragStart(row) {
+    row.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest("button, input, a, .tr-title-link, .tr-artist-link, .icon-btn")) return;
+      const srcIdx = Number(row.dataset[idxAttr]);
+      if (isNaN(srcIdx)) return;
+      cleanup();
+      active = {
+        srcIdx,
+        srcRow: row,
+        startX: e.clientX,
+        startY: e.clientY,
+        curX: e.clientX,
+        curY: e.clientY,
+        started: false,
+        ghostEl: null,
+        activeDropRow: null,
+        activeDropAfter: false,
+        rafId: null,
+        lastTs: 0,
+      };
+      window.addEventListener("mousemove", onMove, true);
+      window.addEventListener("mouseup", onUp, true);
+      window.addEventListener("keydown", onKey, true);
+    });
+  };
+}
+
+function reorderQueueItem(fromIdx, toIdx) {
+  if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= state.queue.length || toIdx >= state.queue.length) return;
+  const curId = state.currentTrack ? state.currentTrack.id : null;
+  const curIdx = state.queueIdx;
+  const [moved] = state.queue.splice(fromIdx, 1);
+  state.queue.splice(toIdx, 0, moved);
+  if (fromIdx === curIdx) {
+    state.queueIdx = toIdx;
+  } else if (fromIdx < curIdx && toIdx >= curIdx) {
+    state.queueIdx = curIdx - 1;
+  } else if (fromIdx > curIdx && toIdx <= curIdx) {
+    state.queueIdx = curIdx + 1;
+  } else if (curId && state.queue[state.queueIdx]?.id !== curId) {
+    const found = state.queue.findIndex((t) => t.id === curId);
+    if (found >= 0) state.queueIdx = found;
+  }
+  saveLocalSession();
+  if (state.drawerOpen && state.drawerTab === "queue") {
+    const db = document.getElementById("drawerBody");
+    const sc = db ? db.scrollTop : 0;
+    renderDrawer().then(() => {
+      if (db) {
+        db.scrollTop = sc;
+        flashDroppedRows(db, [moved.id]);
+      }
+    });
+  }
+  if (state.nowPlayingOpen && state.nowPlayingTab === "queue") {
+    const box = document.getElementById("npLyricsContainer");
+    const sc = box ? box.scrollTop : 0;
+    renderNowPlaying().then(() => {
+      if (box) {
+        box.scrollTop = sc;
+        flashDroppedRows(box, [moved.id]);
+      }
+    });
+  }
+}
+
 function bindTrackRowEvents(container, tracksRef, sourceLabel = "Плейлист", opts = {}) {
-  let dragSrcIdx = null;
   state.bulkRemoveHandler = opts.onRemoveMany || null;
   state.bulkRemoveLabel = opts.removeLabel || "✕ Удалить из плейлиста";
   updateBulkBar();
+
+  const bindRowDrag = opts.onReorder
+    ? attachSmoothListDrag(container, {
+        rowSelector: ".track-row",
+        idxAttr: "tidx",
+        scrollEl: document.getElementById("mainContent"),
+        getItem: (i) => tracksRef[i],
+        isMultiSelected: (i) => {
+          const t = tracksRef[i];
+          return !!(t && state.selectedTrackIds.has(t.id) && state.selectedTrackIds.size > 1 && opts.onReorderMany);
+        },
+        getMultiCount: () => state.selectedTrackIds.size,
+        markDraggingRows: (srcRow, multi) => {
+          if (multi) container.querySelectorAll(".track-row.selected").forEach((r) => r.classList.add("dragging"));
+          else srcRow.classList.add("dragging");
+        },
+        onDropAt: (srcIdx, targetIdx, dropAfter) => {
+          const dragTid = tracksRef[srcIdx] ? tracksRef[srcIdx].id : null;
+          if (dragTid && state.selectedTrackIds.has(dragTid) && state.selectedTrackIds.size > 1 && opts.onReorderMany) {
+            const insIdx = dropAfter ? Math.min(tracksRef.length, targetIdx + 1) : targetIdx;
+            opts.onReorderMany(Array.from(state.selectedTrackIds), insIdx);
+          } else {
+            let toIdx = dropAfter ? targetIdx + 1 : targetIdx;
+            if (srcIdx < toIdx) toIdx -= 1;
+            toIdx = Math.max(0, Math.min(tracksRef.length - 1, toIdx));
+            if (srcIdx !== toIdx) opts.onReorder(srcIdx, toIdx);
+          }
+        },
+      })
+    : null;
 
   function syncRowSelections() {
     container.querySelectorAll(".track-row").forEach((r) => {
@@ -2231,11 +3196,12 @@ function bindTrackRowEvents(container, tracksRef, sourceLabel = "Плейлис�
     syncRowSelections();
   }
 
-  container.querySelectorAll(".track-row").forEach((row) => {
+  function bindSingleRow(row) {
     const idx = Number(row.dataset.tidx);
     const tid = row.dataset.tid;
 
     row.addEventListener("click", (e) => {
+      if (Date.now() < suppressClickAfterDragUntil) { e.preventDefault(); e.stopPropagation(); return; }
       if (e.target.classList.contains("tr-check")) {
         e.stopPropagation();
         toggleRowSelection(idx, tid, e.shiftKey);
@@ -2251,7 +3217,14 @@ function bindTrackRowEvents(container, tracksRef, sourceLabel = "Плейлис�
         if (tr) openTrackContextMenu(e.clientX, e.clientY, tr, opts.onRemove);
         return;
       }
-      if (e.target.dataset.artistId) { e.stopPropagation(); navigate({ type: "artist", id: e.target.dataset.artistId }); return; }
+      if (e.target.dataset.releaseId) { e.stopPropagation(); navigate({ type: "release", id: e.target.dataset.releaseId }); return; }
+      if (e.target.dataset.artistId || e.target.classList.contains("tr-artist-link")) {
+        e.stopPropagation();
+        const tr = tracksRef[idx];
+        if (tr && openArtistOrPicker(e, tr, false)) return;
+        if (e.target.dataset.artistId) navigate({ type: "artist", id: e.target.dataset.artistId });
+        return;
+      }
       if (e.ctrlKey || e.metaKey || e.shiftKey) {
         e.preventDefault();
         toggleRowSelection(idx, tid, e.shiftKey);
@@ -2269,42 +3242,24 @@ function bindTrackRowEvents(container, tracksRef, sourceLabel = "Плейлис�
       if (tr) openTrackContextMenu(e.clientX, e.clientY, tr, opts.onRemove);
     });
 
-    if (opts.onReorder) {
-      row.addEventListener("dragstart", (e) => {
-        dragSrcIdx = idx;
-        if (state.selectedTrackIds.has(tid) && state.selectedTrackIds.size > 1) {
-          container.querySelectorAll(".track-row.selected").forEach((r) => r.classList.add("dragging"));
-        } else {
-          row.classList.add("dragging");
-        }
-        e.dataTransfer.effectAllowed = "move";
-      });
-      row.addEventListener("dragend", () => {
-        container.querySelectorAll(".dragging").forEach((el) => el.classList.remove("dragging"));
-        container.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
-      });
-      row.addEventListener("dragover", (e) => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "move";
-        row.classList.add("drag-over");
-      });
-      row.addEventListener("dragleave", () => row.classList.remove("drag-over"));
-      row.addEventListener("drop", (e) => {
-        e.preventDefault();
-        row.classList.remove("drag-over");
-        const targetIdx = idx;
-        if (dragSrcIdx !== null) {
-          const dragTid = tracksRef[dragSrcIdx] ? tracksRef[dragSrcIdx].id : null;
-          if (dragTid && state.selectedTrackIds.has(dragTid) && state.selectedTrackIds.size > 1 && opts.onReorderMany) {
-            opts.onReorderMany(Array.from(state.selectedTrackIds), targetIdx);
-          } else if (dragSrcIdx !== targetIdx) {
-            opts.onReorder(dragSrcIdx, targetIdx);
-          }
-        }
-        dragSrcIdx = null;
-      });
-    }
-  });
+    if (bindRowDrag) bindRowDrag(row);
+  }
+
+  container.querySelectorAll(".track-row").forEach(bindSingleRow);
+
+  // Seamless pagination append without destroying existing DOM nodes (keeps active drag alive!)
+  container._appendTrackRows = (chunk, startIdx, editable) => {
+    if (!chunk || !chunk.length) return;
+    const tmp = document.createElement("div");
+    tmp.innerHTML = buildTrackRowsHtml(chunk, startIdx, { editable });
+    const frag = document.createDocumentFragment();
+    const newRows = Array.from(tmp.children);
+    newRows.forEach((r) => {
+      bindSingleRow(r);
+      frag.appendChild(r);
+    });
+    container.appendChild(frag);
+  };
 }
 
 async function renderLikes(main, myGen = state.viewGen) {
@@ -2318,25 +3273,29 @@ async function renderLikes(main, myGen = state.viewGen) {
     state.likesCover = data.cover || null;
     document.getElementById("likesCountBadge").textContent = total;
 
+    const likesBg = state.likesCover || (loadedTracks[0] && loadedTracks[0].cover) || "";
     main.innerHTML = `
-      <div class="detail-header">
-        <div class="detail-cover ${state.likesCover ? "" : "likes-cover"}" style="${state.likesCover ? `background-image:url('${esc(state.likesCover)}')` : ""}">
-          ${state.likesCover ? "" : "♥"}
-          <div class="cover-overlay" id="changeCoverBtn">
-            <span>Сменить обложку</span>
-            ${state.likesCover ? '<button class="cover-reset-btn" id="resetCoverBtn">Сбросить</button>' : ""}
+      <div class="artist-hero">
+        ${likesBg ? `<div class="artist-hero-bg" style="background-image:url('${esc(likesBg)}')"></div>` : `<div class="artist-hero-bg" style="background:linear-gradient(135deg,#7d4745,#a68b72);"></div>`}
+        <div class="detail-header">
+          <div class="detail-cover ${state.likesCover ? "" : "likes-cover"}" style="${state.likesCover ? `background-image:url('${esc(state.likesCover)}')` : ""}">
+            ${state.likesCover ? "" : "♥"}
+            <div class="cover-overlay" id="changeCoverBtn">
+              <span>Сменить обложку</span>
+              ${state.likesCover ? '<button class="cover-reset-btn" id="resetCoverBtn">Сбросить</button>' : ""}
+            </div>
           </div>
-        </div>
-        <div class="detail-info">
-          <div class="detail-type">Коллекция</div>
-          <div class="detail-title">Любимое</div>
-          <div class="detail-meta">${total} треков</div>
-          <div class="detail-actions">
-            <button class="primary-btn" id="btnPlayAll">▶ Слушать</button>
-            <button class="secondary-btn" id="btnTrailerLikes">ılı Трейлер</button>
-            <button class="secondary-btn" id="btnShuffleAll">⇄ Перемешать</button>
-            <button class="secondary-btn" id="btnWaveFromLikes">◉ Сила Звука</button>
-            <input class="filter-input" id="localFilter" placeholder="Фильтр по трекам..." />
+          <div class="detail-info">
+            <div class="detail-type">Коллекция</div>
+            <div class="detail-title">Любимое</div>
+            <div class="detail-meta">${total} треков</div>
+            <div class="detail-actions">
+              <button class="primary-btn" id="btnPlayAll">▶ Слушать</button>
+              <button class="secondary-btn" id="btnTrailerLikes">ılı Трейлер</button>
+              <button class="secondary-btn" id="btnShuffleAll">⇄ Перемешать</button>
+              <button class="secondary-btn" id="btnWaveFromLikes">◉ Сила Звука</button>
+              <input class="filter-input" id="localFilter" placeholder="Фильтр по трекам..." />
+            </div>
           </div>
         </div>
       </div>
@@ -2376,9 +3335,12 @@ async function renderLikes(main, myGen = state.viewGen) {
                 showToast("Перетаскивание в Любимом работает для топ-35 (ниже — ПКМ → ↑ Поднять наверх)");
                 return;
               }
+              const savedScroll = main.scrollTop;
               const [moved] = loadedTracks.splice(fromIdx, 1);
               loadedTracks.splice(toIdx, 0, moved);
               paint("");
+              main.scrollTop = savedScroll;
+              if (moved) flashDroppedRows(listBox, [moved.id]);
               showToast("Сохраняю порядок в Любимом...");
               try {
                 await apiPost("/api/likes/reorder", { prefixIds: loadedTracks.slice(0, endIdx).map((t) => t.id) });
@@ -2401,9 +3363,12 @@ async function renderLikes(main, myGen = state.viewGen) {
                 showToast("Массовое перемещение в Любимом работает для топ-35 позиций");
                 return;
               }
+              const savedScroll = main.scrollTop;
               remaining.splice(insertAt, 0, ...moving);
               loadedTracks = remaining;
               paint("");
+              main.scrollTop = savedScroll;
+              flashDroppedRows(listBox, moving.map((t) => t.id));
               showToast("Сохраняю порядок в Любимом...");
               try {
                 await apiPost("/api/likes/reorder", { prefixIds: loadedTracks.slice(0, endIdx).map((t) => t.id) });
@@ -2415,13 +3380,36 @@ async function renderLikes(main, myGen = state.viewGen) {
           : null,
       });
       if (!q && loadedTracks.length < total) {
-        moreWrap.innerHTML = `<button class="secondary-btn" id="btnLoadMore">Загрузить ещё (${loadedTracks.length} / ${total})</button>`;
-        document.getElementById("btnLoadMore").addEventListener("click", async () => {
-          const next = await apiGet(`/api/likes?offset=${loadedTracks.length}&limit=100`);
-          loadedTracks = loadedTracks.concat(next.tracks || []);
-          paint(document.getElementById("localFilter").value);
-        });
-      } else moreWrap.innerHTML = "";
+        moreWrap.innerHTML = `<button class="secondary-btn" id="btnLoadMore">Загружаю ещё (${loadedTracks.length} / ${total})...</button>`;
+        const doLoadMoreLikes = async () => {
+          if (myGen !== state.viewGen || loadedTracks.length >= total) return;
+          const next = await apiGet(`/api/likes?offset=${loadedTracks.length}&limit=120`);
+          if (myGen !== state.viewGen) return;
+          const chunk = next.tracks || [];
+          if (!chunk.length) return;
+          const prevLen = loadedTracks.length;
+          loadedTracks.push(...chunk);
+          const curFilter = (document.getElementById("localFilter")?.value || "").trim();
+          if (!curFilter && listBox._appendTrackRows) {
+            listBox._appendTrackRows(chunk, prevLen, true);
+            const btnM2 = document.getElementById("btnLoadMore");
+            if (loadedTracks.length < total && btnM2) {
+              btnM2.textContent = `Загружаю ещё (${loadedTracks.length} / ${total})...`;
+            } else {
+              if (activeAutoLoadObserver) { activeAutoLoadObserver.disconnect(); activeAutoLoadObserver = null; }
+              moreWrap.innerHTML = "";
+            }
+          } else {
+            paint(curFilter);
+          }
+        };
+        const btnM = document.getElementById("btnLoadMore");
+        btnM.addEventListener("click", doLoadMoreLikes);
+        attachAutoLoadMore(btnM, doLoadMoreLikes);
+      } else {
+        if (activeAutoLoadObserver) { activeAutoLoadObserver.disconnect(); activeAutoLoadObserver = null; }
+        moreWrap.innerHTML = "";
+      }
     }
     paint();
 
@@ -2450,31 +3438,35 @@ async function renderPlaylist(main, pid, myGen = state.viewGen) {
     const totalDur = loadedTracks.reduce((s, t) => s + (t.duration || 0), 0);
     const isPinned = getPinnedPlaylists().includes(String(pid));
 
+    const plBg = data.cover || (loadedTracks[0] && loadedTracks[0].cover) || "";
     main.innerHTML = `
-      <div class="detail-header">
-        <div class="detail-cover" style="${data.cover ? `background-image:url('${esc(data.cover)}')` : ""}">
-          <div class="cover-overlay" id="changeCoverBtn">
-            <span>Сменить обложку</span>
-            ${data.hasCustomCover ? '<button class="cover-reset-btn" id="resetCoverBtn">Сбросить</button>' : ""}
+      <div class="artist-hero">
+        ${plBg ? `<div class="artist-hero-bg" style="background-image:url('${esc(plBg)}')"></div>` : ""}
+        <div class="detail-header">
+          <div class="detail-cover" style="${data.cover ? `background-image:url('${esc(data.cover)}')` : ""}">
+            <div class="cover-overlay" id="changeCoverBtn">
+              <span>Сменить обложку</span>
+              ${data.hasCustomCover ? '<button class="cover-reset-btn" id="resetCoverBtn">Сбросить</button>' : ""}
+            </div>
           </div>
-        </div>
-        <div class="detail-info">
-          <div class="detail-type">Плейлист</div>
-          <div class="detail-title">${esc(data.title)}</div>
-          <div class="detail-meta">${total} треков${totalDur ? " · " + fmtDurationStats(totalDur) : ""}</div>
-          ${data.tags && data.tags.length ? `<div class="detail-tags" id="plTagsWrap">${data.tags.map((t, i) => `<button class="fc-tag" data-tag-idx="${i}">${esc(t.label)}</button>`).join("")}</div>` : ""}
-          <div class="detail-actions">
-            <button class="primary-btn" id="btnPlayAll">▶ Слушать</button>
-            <button class="secondary-btn" id="btnTrailerPl" title="Трейлер: 15-сек хайлайты треков">ılı Трейлер</button>
-            <button class="secondary-btn" id="btnShuffleAll">⇄ Перемешать</button>
-            <button class="secondary-btn" id="btnWavePl">◉ Волна</button>
-            <button class="secondary-btn" id="btnPinPl" title="Закрепить сверху">${SVG_PIN}${isPinned ? " Закреплён" : ""}</button>
-            <button class="secondary-btn" id="btnMorePl" title="Меню плейлиста">⋯</button>
+          <div class="detail-info">
+            <div class="detail-type">Плейлист</div>
+            <div class="detail-title">${esc(data.title)}</div>
+            <div class="detail-meta">${total} треков${totalDur ? " · " + fmtDurationStats(totalDur) : ""}</div>
+            ${data.tags && data.tags.length ? `<div class="detail-tags" id="plTagsWrap">${data.tags.map((t, i) => `<button class="fc-tag" data-tag-idx="${i}">${esc(t.label)}</button>`).join("")}</div>` : ""}
+            <div class="detail-actions">
+              <button class="primary-btn" id="btnPlayAll">▶ Слушать</button>
+              <button class="secondary-btn" id="btnTrailerPl" title="Трейлер: 15-сек хайлайты треков">ılı Трейлер</button>
+              <button class="secondary-btn" id="btnShuffleAll">⇄ Перемешать</button>
+              <button class="secondary-btn" id="btnWavePl">◉ Волна</button>
+              <button class="secondary-btn" id="btnPinPl" title="Закрепить сверху">${SVG_PIN}${isPinned ? " Закреплён" : ""}</button>
+              <button class="secondary-btn" id="btnMorePl" title="Меню плейлиста">⋯</button>
+            </div>
           </div>
         </div>
       </div>
       <div class="playlist-toolbar">
-        <select class="sort-select" id="plSortSelect" title="Сортировать и сохранить порядок">
+        <select class="sort-select" id="plSortSelect" title="Предпросмотр сортировки (сохраняется только по кнопке)">
           <option value="">Сортировка...</option>
           <option value="vibe">✦ По вайбу и плавности (ИИ)</option>
           <option value="title">По названию (А–Я)</option>
@@ -2483,11 +3475,19 @@ async function renderPlaylist(main, pid, myGen = state.viewGen) {
           <option value="album">По альбому (А–Я)</option>
           <option value="date_new">По дате выхода (сначала новые)</option>
           <option value="date_old">По дате выхода (сначала старые)</option>
-          <option value="duration">По длительности</option>
+          <option value="duration">По длительности (сначала короткие)</option>
+          <option value="duration_desc">По длительности (сначала длинные)</option>
           <option value="reverse">Развернуть порядок</option>
         </select>
-        <button class="secondary-btn hidden" id="btnUndoSort" style="padding:7px 14px;font-size:12.5px;">↶ Отменить сортировку</button>
+        ${data.hasOriginalOrder ? `<button class="secondary-btn" id="btnRestoreOrigSort" style="padding:7px 14px;font-size:12.5px;" title="Вернуть самый первый сохранённый порядок плейлиста">↺ Исходный порядок</button>` : ""}
         <input class="filter-input" id="localFilter" placeholder="Фильтр по трекам..." />
+      </div>
+      <div class="sort-preview-bar hidden" id="plSortPreviewBar">
+        <span id="plSortPreviewText">Предпросмотр сортировки — изменения ещё не сохранены</span>
+        <div class="sort-preview-actions">
+          <button class="primary-btn" id="btnSaveSortOrder" style="padding:6px 14px;font-size:12.5px;">✓ Сохранить порядок</button>
+          <button class="secondary-btn" id="btnCancelSortOrder" style="padding:6px 14px;font-size:12.5px;">✕ Отменить</button>
+        </div>
       </div>
       <div class="track-list" id="trackListBox"></div>
       <div class="load-more-wrap" id="loadMoreWrap"></div>
@@ -2496,15 +3496,38 @@ async function renderPlaylist(main, pid, myGen = state.viewGen) {
     const listBox = document.getElementById("trackListBox");
     const moreWrap = document.getElementById("loadMoreWrap");
 
+    let loadAllPromise = null;
     async function ensureAllLoaded() {
-      while (loadedTracks.length < total) {
-        const next = await apiGet(`/api/playlist/${encodeURIComponent(pid)}?offset=${loadedTracks.length}&limit=200`);
-        const chunk = next.tracks || [];
-        if (!chunk.length) break;
-        loadedTracks = loadedTracks.concat(chunk);
-      }
+      if (loadedTracks.length >= total) return;
+      if (loadAllPromise) return loadAllPromise;
+      loadAllPromise = (async () => {
+        try {
+          while (loadedTracks.length < total) {
+            const next = await apiGet(`/api/playlist/${encodeURIComponent(pid)}?offset=${loadedTracks.length}&limit=200`);
+            const chunk = next.tracks || [];
+            if (!chunk.length) break;
+            const seen = new Set(loadedTracks.map((t) => t.id));
+            const fresh = chunk.filter((t) => !seen.has(t.id));
+            if (!fresh.length) break;
+            const prevLen = loadedTracks.length;
+            loadedTracks.push(...fresh);
+            const curFilter = (document.getElementById("localFilter")?.value || "").trim();
+            if (myGen === state.viewGen && !curFilter && listBox._appendTrackRows) {
+              listBox._appendTrackRows(fresh, prevLen, true);
+            }
+          }
+          if (myGen === state.viewGen && loadedTracks.length >= total) {
+            if (activeAutoLoadObserver) { activeAutoLoadObserver.disconnect(); activeAutoLoadObserver = null; }
+            moreWrap.innerHTML = "";
+          }
+        } finally {
+          loadAllPromise = null;
+        }
+      })();
+      return loadAllPromise;
     }
 
+    let saveQueueTimer = null;
     async function saveOrderToZvuk() {
       try {
         await apiPost("/api/playlist/reorder", { playlistId: pid, trackIds: loadedTracks.map((t) => t.id) });
@@ -2512,6 +3535,13 @@ async function renderPlaylist(main, pid, myGen = state.viewGen) {
       } catch (e) {
         showToast("Ошибка сохранения порядка");
       }
+    }
+    function scheduleSaveOrder() {
+      clearTimeout(saveQueueTimer);
+      saveQueueTimer = setTimeout(async () => {
+        await ensureAllLoaded();
+        await saveOrderToZvuk();
+      }, 280);
     }
 
     function paint(filterStr = "") {
@@ -2547,17 +3577,19 @@ async function renderPlaylist(main, pid, myGen = state.viewGen) {
           }
         },
         onReorder: canDrag
-          ? async (fromIdx, toIdx) => {
-              await ensureAllLoaded();
+          ? (fromIdx, toIdx) => {
+              const savedScroll = main.scrollTop;
               const [moved] = loadedTracks.splice(fromIdx, 1);
               loadedTracks.splice(toIdx, 0, moved);
               paint("");
-              await saveOrderToZvuk();
+              main.scrollTop = savedScroll;
+              if (moved) flashDroppedRows(listBox, [moved.id]);
+              scheduleSaveOrder();
             }
           : null,
         onReorderMany: canDrag
-          ? async (selIds, targetIdx) => {
-              await ensureAllLoaded();
+          ? (selIds, targetIdx) => {
+              const savedScroll = main.scrollTop;
               const selSet = new Set(selIds);
               const targetTrack = loadedTracks[targetIdx];
               const moving = loadedTracks.filter((t) => selSet.has(t.id));
@@ -2567,65 +3599,176 @@ async function renderPlaylist(main, pid, myGen = state.viewGen) {
               remaining.splice(insertAt, 0, ...moving);
               loadedTracks = remaining;
               paint("");
-              await saveOrderToZvuk();
+              main.scrollTop = savedScroll;
+              flashDroppedRows(listBox, moving.map((t) => t.id));
+              scheduleSaveOrder();
             }
           : null,
       });
       if (!q && loadedTracks.length < total) {
-        moreWrap.innerHTML = `<button class="secondary-btn" id="btnLoadMore">Загрузить ещё (${loadedTracks.length} / ${total})</button>`;
-        document.getElementById("btnLoadMore").addEventListener("click", async () => {
+        moreWrap.innerHTML = `<button class="secondary-btn" id="btnLoadMore">Загружаю ещё (${loadedTracks.length} / ${total})...</button>`;
+        const doLoadMorePl = async () => {
+          if (myGen !== state.viewGen || loadedTracks.length >= total) return;
           const next = await apiGet(`/api/playlist/${encodeURIComponent(pid)}?offset=${loadedTracks.length}&limit=150`);
-          loadedTracks = loadedTracks.concat(next.tracks || []);
-          paint(document.getElementById("localFilter").value);
-        });
-      } else moreWrap.innerHTML = "";
+          if (myGen !== state.viewGen) return;
+          const chunk = next.tracks || [];
+          if (!chunk.length) return;
+          const seen = new Set(loadedTracks.map((t) => t.id));
+          const fresh = chunk.filter((t) => !seen.has(t.id));
+          if (!fresh.length) return;
+          const prevLen = loadedTracks.length;
+          loadedTracks.push(...fresh);
+          const curFilter = (document.getElementById("localFilter")?.value || "").trim();
+          if (!curFilter && listBox._appendTrackRows) {
+            listBox._appendTrackRows(fresh, prevLen, true);
+            const btnM2 = document.getElementById("btnLoadMore");
+            if (loadedTracks.length < total && btnM2) {
+              btnM2.textContent = `Загружаю ещё (${loadedTracks.length} / ${total})...`;
+            } else {
+              if (activeAutoLoadObserver) { activeAutoLoadObserver.disconnect(); activeAutoLoadObserver = null; }
+              moreWrap.innerHTML = "";
+            }
+          } else {
+            paint(curFilter);
+          }
+        };
+        const btnM = document.getElementById("btnLoadMore");
+        btnM.addEventListener("click", doLoadMorePl);
+        attachAutoLoadMore(btnM, doLoadMorePl);
+      } else {
+        if (activeAutoLoadObserver) { activeAutoLoadObserver.disconnect(); activeAutoLoadObserver = null; }
+        moreWrap.innerHTML = "";
+      }
     }
     paint();
 
-    let prevOrderBeforeSort = null;
-    const undoSortBtn = document.getElementById("btnUndoSort");
-    undoSortBtn.addEventListener("click", async () => {
-      if (!prevOrderBeforeSort) return;
-      showToast("Возвращаю прежний порядок...");
-      await apiPost("/api/playlist/reorder", { playlistId: pid, trackIds: prevOrderBeforeSort });
-      prevOrderBeforeSort = null;
-      undoSortBtn.classList.add("hidden");
-      showToast("Прежний порядок восстановлен");
-      renderPlaylist(main, pid);
+    let orderBeforePreview = null;
+    const previewBar = document.getElementById("plSortPreviewBar");
+    const previewText = document.getElementById("plSortPreviewText");
+
+    function showSortPreview(label) {
+      previewText.textContent = `${label} — порядок не сохранён (если уйдёшь со страницы, всё останется как было)`;
+      previewBar.classList.remove("hidden");
+    }
+    function hideSortPreview() {
+      orderBeforePreview = null;
+      previewBar.classList.add("hidden");
+    }
+
+    document.getElementById("btnSaveSortOrder").addEventListener("click", async () => {
+      await saveOrderToZvuk();
+      hideSortPreview();
     });
+    document.getElementById("btnCancelSortOrder").addEventListener("click", () => {
+      if (orderBeforePreview) {
+        loadedTracks = orderBeforePreview;
+        paint(document.getElementById("localFilter").value);
+      }
+      hideSortPreview();
+      showToast("Предпросмотр сортировки отменён");
+    });
+
+    const origBtn = document.getElementById("btnRestoreOrigSort");
+    if (origBtn) {
+      origBtn.addEventListener("click", async () => {
+        try {
+          await ensureAllLoaded();
+          if (!orderBeforePreview) orderBeforePreview = [...loadedTracks];
+          const res = await apiPost("/api/playlist/restore-original", { playlistId: pid, preview: true });
+          if (res && res.tracks && res.tracks.length) {
+            loadedTracks = res.tracks;
+            paint(document.getElementById("localFilter").value);
+            showSortPreview("↺ Предпросмотр исходного порядка");
+          }
+        } catch (err) {
+          showToast("Не удалось загрузить исходный порядок: " + err.message);
+        }
+      });
+    }
+
+    const sortLabels = {
+      vibe: "✦ По вайбу и плавности",
+      title: "По названию (А–Я)",
+      title_desc: "По названию (Я–А)",
+      artist: "По артисту",
+      album: "По альбому",
+      date_new: "По дате (сначала новые)",
+      date_old: "По дате (сначала старые)",
+      duration: "По длительности (сначала короткие)",
+      duration_desc: "По длительности (сначала длинные)",
+      reverse: "Развёрнутый порядок",
+    };
 
     document.getElementById("plSortSelect").addEventListener("change", async (e) => {
       const mode = e.target.value;
       if (!mode) return;
       e.target.value = "";
       await ensureAllLoaded();
-      prevOrderBeforeSort = loadedTracks.map((t) => t.id);
-      undoSortBtn.classList.remove("hidden");
+      if (!orderBeforePreview) orderBeforePreview = [...loadedTracks];
 
-      if (mode === "vibe") {
-        showToast("Сортирую по вайбу и плавности переходов...");
+  if (mode === "vibe") {
+        // Analyze real audio features (energy, brightness, BPM, intro/outro) using the DJ analyzer!
+        const toAnalyze = loadedTracks.slice(0, 45);
+        const needCount = toAnalyze.filter((t) => !state.djAnalysisCache[t.id] || state.djAnalysisCache[t.id].energy === undefined).length;
+        if (needCount > 0) {
+          showToast(`Анализирую звучание треков для плавных переходов (0/${needCount})...`);
+          let doneN = 0;
+          const batchSize = 5;
+          for (let i = 0; i < toAnalyze.length; i += batchSize) {
+            const chunk = toAnalyze.slice(i, i + batchSize).filter((t) => !state.djAnalysisCache[t.id] || state.djAnalysisCache[t.id].energy === undefined);
+            if (!chunk.length) continue;
+            await Promise.all(chunk.map((t) => analyzeTrackForDj(t).catch(() => null)));
+            doneN += chunk.length;
+            showToast(`Анализирую звучание треков (${Math.min(doneN, needCount)}/${needCount})...`);
+          }
+        }
+        const audioFeatures = {};
+        for (const t of loadedTracks) {
+          const af = state.djAnalysisCache[t.id];
+          if (af && af.energy !== undefined) {
+            audioFeatures[t.id] = {
+              energy: af.energy,
+              brightness: af.brightness,
+              bpm: af.bpm,
+              introEnergy: af.introEnergy,
+              outroEnergy: af.outroEnergy,
+              dropSec: af.dropSec,
+              outroSec: af.outroSec,
+            };
+          }
+        }
+        showToast("Выстраиваю идеальную плавность переходов (ИИ + аудио-анализ)...");
         try {
-          const sr = await apiPost("/api/playlist/sort-vibe", { playlistId: pid });
-          showToast(sr && sr.aiUsed ? `✦ Отсортировано ИИ (${sr.aiModel}) — можно отменить кнопкой ↶` : "Отсортировано по вайбу (можно отменить кнопкой ↶)");
-          const fresh = await apiGet(`/api/playlist/${encodeURIComponent(pid)}?offset=0&limit=300`);
-          loadedTracks = fresh.tracks || loadedTracks;
+          const sr = await apiPost("/api/playlist/sort-vibe", { playlistId: pid, preview: true, audioFeatures });
+          if (sr && sr.tracks && sr.tracks.length) {
+            loadedTracks = sr.tracks;
+          }
           paint(document.getElementById("localFilter").value);
+          showSortPreview(sr && sr.aiUsed ? `✦ Предпросмотр ИИ + Аудио (${sr.aiModel})` : "✦ Предпросмотр по вайбу и звучанию");
         } catch (err) {
           showToast("Ошибка сортировки: " + err.message);
         }
         return;
       }
-      showToast("Сортирую плейлист...");
       if (mode === "title") loadedTracks.sort((a, b) => (a.title || "").localeCompare(b.title || "", "ru"));
       else if (mode === "title_desc") loadedTracks.sort((a, b) => (b.title || "").localeCompare(a.title || "", "ru"));
       else if (mode === "artist") loadedTracks.sort((a, b) => (a.artists || "").localeCompare(b.artists || "", "ru"));
       else if (mode === "album") loadedTracks.sort((a, b) => (a.album || "").localeCompare(b.album || "", "ru"));
-      else if (mode === "date_new") loadedTracks.sort((a, b) => (b.releaseDate || "").localeCompare(a.releaseDate || ""));
-      else if (mode === "date_old") loadedTracks.sort((a, b) => (a.releaseDate || "9999").localeCompare(b.releaseDate || "9999"));
-      else if (mode === "duration") loadedTracks.sort((a, b) => (a.duration || 0) - (b.duration || 0));
+      else if (mode === "date_new" || mode === "date_old") {
+        loadedTracks.sort((a, b) => {
+          const da = String(a.releaseDate || "").trim();
+          const db = String(b.releaseDate || "").trim();
+          if (!da && !db) return 0;
+          if (!da) return 1;
+          if (!db) return -1;
+          return mode === "date_new" ? db.localeCompare(da) : da.localeCompare(db);
+        });
+      }
+      else if (mode === "duration") loadedTracks.sort((a, b) => Number(a.duration || 0) - Number(b.duration || 0));
+      else if (mode === "duration_desc") loadedTracks.sort((a, b) => Number(b.duration || 0) - Number(a.duration || 0));
       else if (mode === "reverse") loadedTracks.reverse();
       paint(document.getElementById("localFilter").value);
-      await saveOrderToZvuk();
+      showSortPreview(`Предпросмотр: ${sortLabels[mode] || mode}`);
     });
 
     document.getElementById("localFilter").addEventListener("input", (e) => paint(e.target.value));
@@ -2650,7 +3793,7 @@ async function renderPlaylist(main, pid, myGen = state.viewGen) {
       openPlaylistContextMenu(e.clientX, e.clientY, { id: pid, title: data.title, trackCount: total });
     });
     const ptWrap = document.getElementById("plTagsWrap");
-    if (ptWrap && data.tags) bindTagsEvents(ptWrap, data.tags);
+    if (ptWrap && data.tags) bindTagsEvents(ptWrap, data.tags, { tracks: loadedTracks.slice(0, 6), title: data.title });
     bindCoverChange(pid, async () => { await loadLibraryMeta(); renderPlaylist(main, pid); });
   } catch (e) {
     main.innerHTML = `<div class="loading-state">Ошибка: ${esc(e.message)}</div>`;
@@ -2722,17 +3865,7 @@ async function renderSearch(main, query, myGen = state.viewGen) {
           : ""
       }
 
-      <div class="prompt-wave-box">
-        <div style="font-size:15px;font-weight:700;">✦ Нейро-волна по описанию</div>
-        <div style="font-size:13px;color:var(--text-dim);margin-top:2px;">Опиши ситуацию или настроение — соберу волну под тебя</div>
-        <div class="prompt-wave-row">
-          <input class="prompt-wave-input" id="searchPromptInput" placeholder="Например: катка в валорант, грущу на работе, ночная поездка..." />
-          <button class="primary-btn" id="btnSearchPromptGo" style="padding:10px 22px;">Запустить</button>
-        </div>
-        <div class="prompt-wave-presets">
-          ${renderPromptPresetsHtml()}
-        </div>
-      </div>
+      ${renderPromptWaveCardHtml("search")}
 
       <h3 class="section-title" style="font-size:19px;">Обзор по жанрам и ситуациям</h3>
       <div class="browse-grid">
@@ -2769,11 +3902,7 @@ async function renderSearch(main, query, myGen = state.viewGen) {
     psInp.addEventListener("input", () => { document.getElementById("globalSearch").value = psInp.value; });
     psInp.focus();
 
-    const spInp = document.getElementById("searchPromptInput");
-    const spBtn = document.getElementById("btnSearchPromptGo");
-    spBtn.addEventListener("click", () => { if (spInp.value.trim()) startPromptWave(spInp.value.trim()); });
-    spInp.addEventListener("keydown", (e) => { if (e.key === "Enter" && spInp.value.trim()) startPromptWave(spInp.value.trim()); });
-    main.querySelectorAll("[data-pw]").forEach((b) => b.addEventListener("click", () => startPromptWave(b.dataset.pw)));
+    bindPromptWaveCard(main, "search", () => renderSearch(main, ""));
 
     main.querySelectorAll("[data-btile]").forEach((el) => {
       el.addEventListener("click", () => {
@@ -2819,10 +3948,15 @@ async function renderSearch(main, query, myGen = state.viewGen) {
   try {
     const data = await apiGet(`/api/search?q=${encodeURIComponent(query)}`);
     if (myGen !== state.viewGen) return;
-    const tracks = data.tracks || [];
-    const artists = data.artists || [];
-    const releases = data.releases || [];
-    const playlists = data.playlists || [];
+    const tracks = [...(data.tracks || [])];
+    const artists = [...(data.artists || [])];
+    const releases = [...(data.releases || [])];
+    const playlists = [...(data.playlists || [])];
+    const cursors = { ...(data.cursors || {}) };
+    const totals = { ...(data.totals || {}) };
+    let artistsExpanded = false;
+    let releasesExpanded = false;
+    let playlistsExpanded = false;
 
     main.innerHTML = `
       <div class="search-hero-bar">
@@ -2831,12 +3965,13 @@ async function renderSearch(main, query, myGen = state.viewGen) {
         <button class="primary-btn" id="pageSearchResBtn" style="padding:8px 18px;">Найти</button>
       </div>
       <h2 class="section-title">Результаты по «${esc(query)}»</h2>
-      ${artists.length ? `<h3 class="section-title" style="font-size:17px;">Исполнители</h3><div class="cards-grid">${artists.map((a) => `<div class="media-card" data-open-artist="${esc(a.id)}"><div class="card-cover round" style="${a.image ? `background-image:url('${esc(a.image)}')` : ""}"></div><div class="card-title" style="text-align:center;">${esc(a.title)}</div></div>`).join("")}</div>` : ""}
-      ${tracks.length ? `<h3 class="section-title" style="font-size:17px;">Треки</h3><div class="track-list" id="searchTracks"></div>` : ""}
-      ${releases.length ? `<h3 class="section-title" style="font-size:17px;margin-top:22px;">Альбомы</h3><div class="cards-grid">${releases.map((r) => `<div class="media-card" data-open-rel="${esc(r.id)}"><div class="card-cover" style="${r.image ? `background-image:url('${esc(r.image)}')` : ""}"></div><div class="card-title">${esc(r.title)}</div><div class="card-sub">${esc(r.artists)}</div></div>`).join("")}</div>` : ""}
-      ${playlists.length ? `<h3 class="section-title" style="font-size:17px;margin-top:22px;">Плейлисты пользователей</h3><div class="cards-grid">${playlists.map((p) => `<div class="media-card" data-open-pubpl="${esc(p.id)}"><div class="card-cover" style="${p.cover ? `background-image:url('${esc(p.cover)}')` : ""}"></div><div class="card-title">${esc(p.title)}</div><div class="card-sub">${p.trackCount ? p.trackCount + " треков" : "Плейлист"}</div></div>`).join("")}</div>` : ""}
+      <div id="searchArtistsSec"></div>
+      <div id="searchTracksSec"></div>
+      <div id="searchReleasesSec"></div>
+      <div id="searchPlaylistsSec"></div>
       ${!tracks.length && !artists.length && !releases.length && !playlists.length ? '<div class="loading-state">Ничего не найдено</div>' : ""}
     `;
+
     const rInp = document.getElementById("pageSearchResInput");
     const rBtn = document.getElementById("pageSearchResBtn");
     const runResSearch = () => {
@@ -2846,17 +3981,204 @@ async function renderSearch(main, query, myGen = state.viewGen) {
     };
     rBtn.addEventListener("click", runResSearch);
     rInp.addEventListener("keydown", (e) => { if (e.key === "Enter") runResSearch(); });
-    if (tracks.length) {
+
+    async function loadMoreSearch(kind, btn) {
+      if (!cursors[kind]) return;
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Загружаю...";
+      try {
+        const res = await apiGet(`/api/search/more?q=${encodeURIComponent(query)}&kind=${kind}&cursor=${encodeURIComponent(cursors[kind])}&limit=30`);
+        if (myGen !== state.viewGen) return;
+        const arr = res.items || [];
+        const target = kind === "tracks" ? tracks : kind === "artists" ? artists : kind === "releases" ? releases : playlists;
+        const seen = new Set(target.map((x) => String(x.id)));
+        for (const it of arr) {
+          if (it && !seen.has(String(it.id))) {
+            seen.add(String(it.id));
+            target.push(it);
+          }
+        }
+        cursors[kind] = res.hasMore ? (res.cursor || "") : "";
+        if (res.total != null) totals[kind] = res.total;
+        if (kind === "artists") { artistsExpanded = true; paintArtists(); }
+        else if (kind === "tracks") paintTracks();
+        else if (kind === "releases") { releasesExpanded = true; paintReleases(); }
+        else if (kind === "playlists") { playlistsExpanded = true; paintPlaylists(); }
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = orig;
+        showToast("Не удалось загрузить ещё");
+      }
+    }
+
+    function paintArtists() {
+      const sec = document.getElementById("searchArtistsSec");
+      if (!artists.length) { sec.innerHTML = ""; return; }
+      const shown = artistsExpanded ? artists : artists.slice(0, 8);
+      const canExpandLocal = !artistsExpanded && artists.length > 8;
+      const canLoadMore = !!cursors.artists;
+      const totTxt = totals.artists ? ` (${artists.length} из ${totals.artists})` : ` (${artists.length})`;
+      sec.innerHTML = `
+        <div class="search-section-head">
+          <h3 class="section-title">Исполнители${totTxt}</h3>
+          ${canExpandLocal ? `<button class="secondary-btn" id="btnExpandArtists" style="padding:5px 12px;font-size:12px;">Развернуть (${artists.length})</button>` : (artistsExpanded && artists.length > 8 ? `<button class="secondary-btn" id="btnCollapseArtists" style="padding:5px 12px;font-size:12px;">Свернуть</button>` : "")}
+        </div>
+        <div class="cards-grid">${shown.map((a) => `<div class="media-card" data-open-artist="${esc(a.id)}"><div class="card-cover round" style="${a.image ? `background-image:url('${esc(a.image)}')` : ""}"></div><div class="card-title" style="text-align:center;">${esc(a.title)}</div></div>`).join("")}</div>
+        ${(artistsExpanded || artists.length <= 8) && canLoadMore ? `<div class="search-more-wrap"><button class="secondary-btn" id="btnMoreArtists">Показать ещё исполнителей</button></div>` : ""}
+      `;
+      sec.querySelectorAll("[data-open-artist]").forEach((el) => el.addEventListener("click", () => navigate({ type: "artist", id: el.dataset.openArtist })));
+      const expBtn = document.getElementById("btnExpandArtists");
+      if (expBtn) expBtn.addEventListener("click", () => { artistsExpanded = true; paintArtists(); });
+      const colBtn = document.getElementById("btnCollapseArtists");
+      if (colBtn) colBtn.addEventListener("click", () => { artistsExpanded = false; paintArtists(); });
+      const moreBtn = document.getElementById("btnMoreArtists");
+      if (moreBtn) moreBtn.addEventListener("click", () => loadMoreSearch("artists", moreBtn));
+    }
+
+    function paintTracks() {
+      const sec = document.getElementById("searchTracksSec");
+      if (!tracks.length) { sec.innerHTML = ""; return; }
+      const totTxt = totals.tracks ? ` (${tracks.length} из ${totals.tracks})` : ` (${tracks.length})`;
+      sec.innerHTML = `
+        <div class="search-section-head">
+          <h3 class="section-title">Треки${totTxt}</h3>
+        </div>
+        <div class="track-list" id="searchTracks"></div>
+        ${cursors.tracks ? `<div class="search-more-wrap"><button class="secondary-btn" id="btnMoreTracks">Показать ещё треки (+30)</button></div>` : ""}
+      `;
       const box = document.getElementById("searchTracks");
       box.innerHTML = buildTrackRowsHtml(tracks, 0);
       bindTrackRowEvents(box, tracks, `Поиск · ${query}`);
+      const moreBtn = document.getElementById("btnMoreTracks");
+      if (moreBtn) {
+        const doMore = () => loadMoreSearch("tracks", moreBtn);
+        moreBtn.addEventListener("click", doMore);
+        attachAutoLoadMore(moreBtn, doMore);
+      }
     }
-    main.querySelectorAll("[data-open-artist]").forEach((el) => el.addEventListener("click", () => navigate({ type: "artist", id: el.dataset.openArtist })));
-    main.querySelectorAll("[data-open-rel]").forEach((el) => el.addEventListener("click", () => navigate({ type: "release", id: el.dataset.openRel })));
-    main.querySelectorAll("[data-open-pubpl]").forEach((el) => el.addEventListener("click", () => navigate({ type: "playlist", id: el.dataset.openPubpl })));
+
+    function paintReleases() {
+      const sec = document.getElementById("searchReleasesSec");
+      if (!releases.length) { sec.innerHTML = ""; return; }
+      const shown = releasesExpanded ? releases : releases.slice(0, 8);
+      const canExpandLocal = !releasesExpanded && releases.length > 8;
+      const totTxt = totals.releases ? ` (${releases.length} из ${totals.releases})` : ` (${releases.length})`;
+      sec.innerHTML = `
+        <div class="search-section-head">
+          <h3 class="section-title">Альбомы${totTxt}</h3>
+          ${canExpandLocal ? `<button class="secondary-btn" id="btnExpandReleases" style="padding:5px 12px;font-size:12px;">Развернуть (${releases.length})</button>` : (releasesExpanded && releases.length > 8 ? `<button class="secondary-btn" id="btnCollapseReleases" style="padding:5px 12px;font-size:12px;">Свернуть</button>` : "")}
+        </div>
+        <div class="cards-grid">${shown.map((r) => `<div class="media-card" data-open-rel="${esc(r.id)}"><div class="card-cover" style="${r.image ? `background-image:url('${esc(r.image)}')` : ""}"></div><div class="card-title">${esc(r.title)}</div><div class="card-sub">${esc(r.artists)}</div></div>`).join("")}</div>
+        ${(releasesExpanded || releases.length <= 8) && cursors.releases ? `<div class="search-more-wrap"><button class="secondary-btn" id="btnMoreReleases">Показать ещё альбомы</button></div>` : ""}
+      `;
+      sec.querySelectorAll("[data-open-rel]").forEach((el) => el.addEventListener("click", () => navigate({ type: "release", id: el.dataset.openRel })));
+      const expBtn = document.getElementById("btnExpandReleases");
+      if (expBtn) expBtn.addEventListener("click", () => { releasesExpanded = true; paintReleases(); });
+      const colBtn = document.getElementById("btnCollapseReleases");
+      if (colBtn) colBtn.addEventListener("click", () => { releasesExpanded = false; paintReleases(); });
+      const moreBtn = document.getElementById("btnMoreReleases");
+      if (moreBtn) moreBtn.addEventListener("click", () => loadMoreSearch("releases", moreBtn));
+    }
+
+    function paintPlaylists() {
+      const sec = document.getElementById("searchPlaylistsSec");
+      if (!playlists.length) { sec.innerHTML = ""; return; }
+      const shown = playlistsExpanded ? playlists : playlists.slice(0, 8);
+      const canExpandLocal = !playlistsExpanded && playlists.length > 8;
+      const totTxt = totals.playlists ? ` (${playlists.length} из ${totals.playlists})` : ` (${playlists.length})`;
+      sec.innerHTML = `
+        <div class="search-section-head">
+          <h3 class="section-title">Плейлисты пользователей${totTxt}</h3>
+          ${canExpandLocal ? `<button class="secondary-btn" id="btnExpandPlaylists" style="padding:5px 12px;font-size:12px;">Развернуть (${playlists.length})</button>` : (playlistsExpanded && playlists.length > 8 ? `<button class="secondary-btn" id="btnCollapsePlaylists" style="padding:5px 12px;font-size:12px;">Свернуть</button>` : "")}
+        </div>
+        <div class="cards-grid">${shown.map((p) => `<div class="media-card" data-open-pubpl="${esc(p.id)}"><div class="card-cover" style="${p.cover ? `background-image:url('${esc(p.cover)}')` : ""}"></div><div class="card-title">${esc(p.title)}</div><div class="card-sub">${p.trackCount ? p.trackCount + " треков" : "Плейлист"}</div></div>`).join("")}</div>
+        ${(playlistsExpanded || playlists.length <= 8) && cursors.playlists ? `<div class="search-more-wrap"><button class="secondary-btn" id="btnMorePlaylists">Показать ещё плейлисты</button></div>` : ""}
+      `;
+      sec.querySelectorAll("[data-open-pubpl]").forEach((el) => el.addEventListener("click", () => navigate({ type: "playlist", id: el.dataset.openPubpl })));
+      const expBtn = document.getElementById("btnExpandPlaylists");
+      if (expBtn) expBtn.addEventListener("click", () => { playlistsExpanded = true; paintPlaylists(); });
+      const colBtn = document.getElementById("btnCollapsePlaylists");
+      if (colBtn) colBtn.addEventListener("click", () => { playlistsExpanded = false; paintPlaylists(); });
+      const moreBtn = document.getElementById("btnMorePlaylists");
+      if (moreBtn) moreBtn.addEventListener("click", () => loadMoreSearch("playlists", moreBtn));
+    }
+
+    paintArtists();
+    paintTracks();
+    paintReleases();
+    paintPlaylists();
   } catch (e) {
     main.innerHTML = `<div class="loading-state">Ошибка: ${esc(e.message)}</div>`;
   }
+}
+
+async function copyImageToClipboard(imgUrl) {
+  if (!imgUrl) return;
+  try {
+    const resp = await fetch(imgUrl);
+    const blob = await resp.blob();
+    const bmp = await createImageBitmap(blob);
+    const cvs = document.createElement("canvas");
+    cvs.width = bmp.width;
+    cvs.height = bmp.height;
+    cvs.getContext("2d").drawImage(bmp, 0, 0);
+    const pngBlob = await new Promise((resolve) => cvs.toBlob(resolve, "image/png"));
+    if (pngBlob && navigator.clipboard && typeof ClipboardItem !== "undefined") {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+      showToast("Фото скопировано в буфер обмена");
+      return;
+    }
+  } catch (e) {}
+  try {
+    await navigator.clipboard.writeText(imgUrl);
+    showToast("Ссылка на фото скопирована");
+  } catch (e) {
+    showToast("Не удалось скопировать фото");
+  }
+}
+
+async function saveImageFile(imgUrl, name = "artist") {
+  if (!imgUrl) return;
+  const safe = String(name || "photo").replace(/[\\/:*?"<>|]+/g, "_").trim() || "photo";
+  try {
+    const resp = await fetch(imgUrl);
+    const blob = await resp.blob();
+    const ext = (blob.type || "").includes("png") ? "png" : (blob.type || "").includes("webp") ? "webp" : "jpg";
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = `${safe}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+    showToast(`Сохранено: ${safe}.${ext}`);
+  } catch (e) {
+    window.zvukApp.openExternal(imgUrl);
+  }
+}
+
+let currentLightboxImg = { url: "", title: "" };
+function openImageLightbox(url, title = "Фото") {
+  if (!url) return;
+  const hiRes = String(url).replace(/size=\d+x\d+/i, "size=1200x1200");
+  currentLightboxImg = { url: hiRes, title };
+  document.getElementById("lightboxTitle").textContent = title;
+  document.getElementById("lightboxImg").src = hiRes;
+  document.getElementById("imageLightboxModal").classList.remove("hidden");
+}
+
+function openImageContextMenu(x, y, url, title) {
+  const menu = document.getElementById("ctxMenu");
+  if (!menu || !url) return;
+  const hiRes = String(url).replace(/size=\d+x\d+/i, "size=1200x1200");
+  showMenuAt(menu, [
+    { label: "⤢ Открыть фото", fn: () => openImageLightbox(hiRes, title) },
+    { label: "⧉ Копировать изображение", fn: () => copyImageToClipboard(hiRes) },
+    { label: "⬇ Сохранить изображение...", fn: () => saveImageFile(hiRes, title) },
+    { label: "Открыть в браузере ↗", fn: () => window.zvukApp.openExternal(hiRes) },
+  ], x, y);
 }
 
 async function renderArtist(main, aid, myGen = state.viewGen) {
@@ -2872,16 +4194,19 @@ async function renderArtist(main, aid, myGen = state.viewGen) {
     let releaseFilter = "all";
 
     main.innerHTML = `
-      <div class="detail-header">
-        <div class="detail-cover" style="border-radius:50%;${ar.image ? `background-image:url('${esc(ar.image)}')` : ""}"></div>
-        <div class="detail-info">
-          <div class="detail-type">Исполнитель</div>
-          <div class="detail-title">${esc(ar.title)}</div>
-          <div class="detail-actions">
-            <button class="primary-btn" id="btnPlayArtist">▶ Только треки артиста</button>
-            <button class="secondary-btn" id="btnTrailerArtist">ılı Трейлер</button>
-            <button class="secondary-btn" id="btnWaveArtist">◉ Волна по артисту (+ похожие)</button>
-            <button class="secondary-btn" id="btnLikeArtist">${ar.liked ? "♥ В коллекции" : "♡ Подписаться"}</button>
+      <div class="artist-hero">
+        ${ar.image ? `<div class="artist-hero-bg" style="background-image:url('${esc(ar.image)}')"></div>` : ""}
+        <div class="detail-header">
+          <div class="detail-cover ${ar.image ? "artist-avatar-clickable" : ""}" id="artistAvatarCover" style="border-radius:50%;${ar.image ? `background-image:url('${esc(ar.image)}')` : ""}" title="${ar.image ? "Нажми, чтобы открыть фото (ПКМ — скопировать/сохранить)" : ""}"></div>
+          <div class="detail-info">
+            <div class="detail-type">Исполнитель</div>
+            <div class="detail-title">${esc(ar.title)}</div>
+            <div class="detail-actions">
+              <button class="primary-btn" id="btnPlayArtist">▶ Треки артиста</button>
+              <button class="secondary-btn" id="btnTrailerArtist">ılı Трейлер</button>
+              <button class="secondary-btn" id="btnWaveArtist">◉ Волна по артисту (+ похожие)</button>
+              <button class="secondary-btn" id="btnLikeArtist">${ar.liked ? "♥ В коллекции" : "♡ Подписаться"}</button>
+            </div>
           </div>
         </div>
       </div>
@@ -2954,6 +4279,15 @@ async function renderArtist(main, aid, myGen = state.viewGen) {
     const openAllRelBtn = document.getElementById("btnOpenAllReleases");
     if (openAllRelBtn) openAllRelBtn.addEventListener("click", () => navigate({ type: "artist-releases", artist: ar }));
 
+    const artAva = document.getElementById("artistAvatarCover");
+    if (artAva && ar.image) {
+      artAva.addEventListener("click", () => openImageLightbox(ar.image, ar.title));
+      artAva.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        openImageContextMenu(e.clientX, e.clientY, ar.image, ar.title);
+      });
+    }
+
     bindFactsEvents(main, ar.facts, { artistId: aid });
 
     // Asynchronously load official YouTube clips for this artist
@@ -2971,7 +4305,8 @@ async function renderArtist(main, aid, myGen = state.viewGen) {
                 (c, i) => `
               <div class="clip-card" data-clip-idx="${i}">
                 <div class="clip-thumb" style="background-image:url('${esc(c.thumb)}')">
-                  <div class="clip-play-badge">▶</div>
+                  ${c.embeddable === false ? `<div class="clip-ext-badge">YouTube ↗</div>` : ""}
+                  <div class="clip-play-badge">${c.embeddable === false ? "↗" : "▶"}</div>
                   ${c.duration ? `<div class="clip-dur">${esc(c.duration)}</div>` : ""}
                 </div>
                 <div class="clip-meta">
@@ -2985,7 +4320,13 @@ async function renderArtist(main, aid, myGen = state.viewGen) {
         sec.querySelectorAll("[data-clip-idx]").forEach((card) => {
           card.addEventListener("click", () => {
             const c = clips[Number(card.dataset.clipIdx)];
-            if (c) openClipModal(c);
+            if (!c) return;
+            if (c.embeddable === false) {
+              showToast("YouTube запретил встраивание этого клипа — открываю в браузере");
+              window.zvukApp.openExternal(c.url || `https://www.youtube.com/watch?v=${c.videoId}`);
+            } else {
+              openClipModal(c);
+            }
           });
         });
       })
@@ -3037,20 +4378,30 @@ async function renderRelease(main, rid, myGen = state.viewGen) {
     if (myGen !== state.viewGen) return;
     const tracks = rel.tracks || [];
     main.innerHTML = `
-      <div class="detail-header">
-        <div class="detail-cover" style="${rel.cover ? `background-image:url('${esc(rel.cover)}')` : ""}"></div>
-        <div class="detail-info">
-          <div class="detail-type">Альбом ${rel.date ? "· " + esc(rel.date) : ""}</div>
-          <div class="detail-title">${esc(rel.title)}</div>
-          <div class="detail-meta">${esc(rel.artists)} · ${tracks.length} треков</div>
-          <div class="detail-actions">
-            <button class="primary-btn" id="btnPlayRel">▶ Слушать</button>
-            <button class="secondary-btn" id="btnLikeRel">${rel.liked ? "♥ В коллекции" : "♡ Сохранить альбом"}</button>
+      <div class="artist-hero">
+        ${rel.cover ? `<div class="artist-hero-bg" style="background-image:url('${esc(rel.cover)}')"></div>` : ""}
+        <div class="detail-header">
+          <div class="detail-cover" style="${rel.cover ? `background-image:url('${esc(rel.cover)}')` : ""}"></div>
+          <div class="detail-info">
+            <div class="detail-type">Альбом ${rel.date ? "· " + esc(rel.date) : ""}</div>
+            <div class="detail-title">${esc(rel.title)}</div>
+            <div class="detail-meta"><span class="artist-inline-link" id="relArtistLink" title="Перейти к исполнителю">${esc(rel.artists)}</span> · ${tracks.length} треков</div>
+            <div class="detail-actions">
+              <button class="primary-btn" id="btnPlayRel">▶ Слушать</button>
+              <button class="secondary-btn" id="btnLikeRel">${rel.liked ? "♥ В коллекции" : "♡ Сохранить альбом"}</button>
+            </div>
           </div>
         </div>
       </div>
       <div class="track-list" id="relTracks"></div>
     `;
+    const relArtEl = document.getElementById("relArtistLink");
+    if (relArtEl) {
+      relArtEl.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openArtistOrPicker(e, rel, false);
+      });
+    }
     const box = document.getElementById("relTracks");
     box.innerHTML = buildTrackRowsHtml(tracks, 0);
     bindTrackRowEvents(box, tracks, rel.title, { sourceView: { type: "release", id: rid } });
@@ -3067,13 +4418,31 @@ async function renderRelease(main, rid, myGen = state.viewGen) {
   }
 }
 
+function setPromptWaveLoadingUI(loadingText = "") {
+  document.querySelectorAll("[data-pw-box]").forEach((box) => {
+    box.classList.toggle("is-loading", !!loadingText);
+    const stEl = box.querySelector("[data-pw-status]");
+    if (stEl) {
+      stEl.textContent = loadingText;
+      stEl.classList.toggle("hidden", !loadingText);
+    }
+  });
+}
+
 async function startPromptWave(promptText) {
+  if (!isAiReady()) {
+    showToast("Для Нейро-волны установи локальную ИИ-модель в настройках");
+    openSettingsModal(true);
+    return;
+  }
   savePromptHistory(promptText);
   const myWaveGen = ++state.waveGen;
+  setPromptWaveLoadingUI(`✦ Подбираю волну «${promptText}»...`);
   showToast(`Настраиваю волну: «${promptText}»...`);
   try {
     const res = await apiPost("/api/prompt-wave", { prompt: promptText, count: 25 });
     if (myWaveGen !== state.waveGen) return;
+    setPromptWaveLoadingUI("");
     const tracks = res.tracks || [];
     if (!tracks.length) { showToast("Не удалось подобрать треки"); return; }
     const p = res.params || {};
@@ -3085,12 +4454,15 @@ async function startPromptWave(promptText) {
     state.waveGenre = p.genre || "any";
     state.waveLanguage = p.language || "any";
     state.waveSeedArtistId = null;
+    state.waveSeedArtistIds = Array.isArray(p.seedArtistIds) && p.seedArtistIds.length ? p.seedArtistIds : null;
+    state.waveSeedQueries = Array.isArray(p.seedQueries) && p.seedQueries.length ? p.seedQueries : null;
     state.waveSeedTrackId = null;
     state.wavePlayedIds = new Set(tracks.map((t) => t.id));
     state.waveLabel = res.aiModel ? `✦ ${res.aiModel} · ${promptText}` : `Волна · ${promptText}`;
     if (res.aiModel) showToast(`✦ Подобрано моделью ${res.aiModel}`);
     playQueue(tracks, 0);
   } catch (e) {
+    if (myWaveGen === state.waveGen) setPromptWaveLoadingUI("");
     showToast("Ошибка волны: " + e.message);
   }
 }
@@ -3100,7 +4472,11 @@ function startTrackWave(tid, title = "") {
   state.waveMood = "any";
   state.waveActivity = "any";
   state.waveGenre = "any";
+  state.waveLanguage = "any";
+  state.waveEra = "any";
   state.waveSeedArtistId = null;
+  state.waveSeedArtistIds = null;
+  state.waveSeedQueries = null;
   state.waveSeedTrackId = tid;
   state.waveLabel = title ? `Волна · ${title}` : "Волна по треку";
   startWave(true);
@@ -3116,6 +4492,8 @@ async function startWave(keepSeed = false) {
   if (state.waveMode !== "playlist") state.wavePlaylistId = null;
   if (!keepSeed) {
     state.waveSeedArtistId = null;
+    state.waveSeedArtistIds = null;
+    state.waveSeedQueries = null;
     state.waveSeedTrackId = null;
     state.waveLabel = "Сила Звука";
   }
@@ -3132,6 +4510,7 @@ async function startWave(keepSeed = false) {
       playlistId: state.wavePlaylistId,
       seedArtistId: state.waveSeedArtistId,
       seedArtistIds: state.waveSeedArtistIds,
+      seedQueries: state.waveSeedQueries,
       seedTrackId: state.waveSeedTrackId,
       excludeIds: [],
       count: 25,
@@ -3161,6 +4540,7 @@ async function maybeRefillWave() {
       playlistId: state.wavePlaylistId,
       seedArtistId: state.waveSeedArtistId,
       seedArtistIds: state.waveSeedArtistIds,
+      seedQueries: state.waveSeedQueries,
       seedTrackId: state.waveSeedTrackId,
       excludeIds: Array.from(state.wavePlayedIds).slice(-200),
       count: 20,
@@ -3417,9 +4797,27 @@ document.getElementById("trailerPlayFullBtn").addEventListener("click", () => {
 });
 
 // Adaptive DSP Energy / Drop Analyzer for DJ-Set Mode
+function loadSavedAudioFeatures() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("zvuk_audio_features_v1") || "{}");
+    if (raw && typeof raw === "object") Object.assign(state.djAnalysisCache, raw);
+  } catch (e) {}
+}
+function persistAudioFeatures() {
+  try {
+    const keys = Object.keys(state.djAnalysisCache);
+    if (keys.length > 600) {
+      for (const k of keys.slice(0, keys.length - 600)) delete state.djAnalysisCache[k];
+    }
+    localStorage.setItem("zvuk_audio_features_v1", JSON.stringify(state.djAnalysisCache));
+  } catch (e) {}
+}
+loadSavedAudioFeatures();
+
 async function analyzeTrackForDj(tr) {
   if (!tr || !tr.id) return null;
-  if (state.djAnalysisCache[tr.id]) return state.djAnalysisCache[tr.id];
+  const cached = state.djAnalysisCache[tr.id];
+  if (cached && cached.energy !== undefined) return cached;
   try {
     const url = tr.localUrl ? tr.localUrl : `${API}/api/audio/${encodeURIComponent(tr.id)}?quality=mid`;
     const resp = await fetch(url);
@@ -3433,16 +4831,69 @@ async function analyzeTrackForDj(tr) {
     const dur = Math.floor(audioBuf.duration);
     const rms = [];
     let peak = 0.001;
+    let zcTotal = 0;
+    let zcSamples = 0;
     for (let s = 0; s < dur; s++) {
       const start = s * sr;
       const end = Math.min(ch.length, start + sr);
       let sum = 0;
-      for (let i = start; i < end; i += 8) sum += ch[i] * ch[i];
+      let prevV = ch[start] || 0;
+      for (let i = start; i < end; i += 8) {
+        const v = ch[i];
+        sum += v * v;
+        if ((v >= 0 && prevV < 0) || (v < 0 && prevV >= 0)) zcTotal++;
+        prevV = v;
+        zcSamples++;
+      }
       const val = Math.sqrt(sum / Math.max(1, (end - start) / 8));
       rms.push(val);
       if (val > peak) peak = val;
     }
+
+    // Estimate BPM via fast energy-onset autocorrelation on middle section (step = 20ms)
+    let bpm = 120;
+    try {
+      const midStart = Math.floor(ch.length * 0.2);
+      const midLen = Math.min(ch.length - midStart, sr * 32);
+      const win = Math.max(256, Math.floor(sr * 0.02)); // 50 Hz envelope
+      const frames = Math.floor(midLen / win);
+      if (frames > 200) {
+        const env = new Float32Array(frames);
+        for (let f = 0; f < frames; f++) {
+          let s2 = 0;
+          const off = midStart + f * win;
+          for (let j = 0; j < win; j += 16) s2 += Math.abs(ch[off + j]);
+          env[f] = s2;
+        }
+        // Onset novelty (positive diff)
+        const nov = new Float32Array(frames);
+        for (let f = 1; f < frames; f++) nov[f] = Math.max(0, env[f] - env[f - 1]);
+        let bestLag = 25, bestScore = -1;
+        // Lag 16..48 frames at 50Hz => 62.5..187.5 BPM
+        for (let lag = 16; lag <= 46; lag++) {
+          let sc = 0;
+          for (let f = lag; f < frames; f++) sc += nov[f] * nov[f - lag];
+          if (sc > bestScore) { bestScore = sc; bestLag = lag; }
+        }
+        bpm = Math.round(3000 / bestLag);
+        if (bpm < 72) bpm *= 2;
+        if (bpm > 175) bpm = Math.round(bpm / 2);
+      }
+    } catch (e) {}
+
     tmpCtx.close().catch(() => {});
+
+    // Compute acoustic telemetry (0..100 scale) for DJ transitions & AI Vibe Sorting!
+    const sortedRms = [...rms].sort((a, b) => a - b);
+    const p80Rms = sortedRms[Math.floor(sortedRms.length * 0.8)] || peak;
+    const energy = Math.max(5, Math.min(100, Math.round(p80Rms * 310)));
+    const zcrRate = zcTotal / Math.max(1, zcSamples);
+    const brightness = Math.max(5, Math.min(100, Math.round(zcrRate * 260)));
+    const introSlice = rms.slice(0, Math.min(12, rms.length));
+    const outroSlice = rms.slice(Math.max(0, rms.length - 14));
+    const avgArr = (a) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;
+    const introEnergy = Math.max(5, Math.min(100, Math.round(avgArr(introSlice) * 310)));
+    const outroEnergy = Math.max(5, Math.min(100, Math.round(avgArr(outroSlice) * 310)));
 
     // Find exact drop (first strong energy surge after quiet intro, between 6s and 42% of track)
     let dropSec = Math.min(Math.floor(dur * 0.18), 25);
@@ -3456,8 +4907,9 @@ async function analyzeTrackForDj(tr) {
     for (let s = outroStart; s < dur - 7; s++) {
       if (rms[s] < peak * 0.45 && rms[s + 1] < peak * 0.45) { outroSec = s; break; }
     }
-    const res = { dropSec, outroSec, duration: dur };
+    const res = { dropSec, outroSec, duration: dur, energy, brightness, bpm, introEnergy, outroEnergy };
     state.djAnalysisCache[tr.id] = res;
+    persistAudioFeatures();
     return res;
   } catch (e) {
     return null;
@@ -3554,6 +5006,8 @@ async function loadAndPlayTrack(tr) {
   const gen = ++state.playGen;
   state.currentTrack = tr;
   state.activeLyricIdx = -1;
+  state.activeLyricText = "";
+  state.lyricsManualPauseUntil = 0;
   state.nowPlayingCentered = false;
   recordTrackPlayStat(tr);
   saveLocalSession();
@@ -3574,6 +5028,11 @@ async function loadAndPlayTrack(tr) {
     document.getElementById("btnQuality").textContent = qPref.toUpperCase();
     updatePlayerUI();
     syncPresence();
+    if (state.config.discordRpc !== false && state.config.discordLyrics !== false && !state.lyricsCache[tr.id]) {
+      fetchLyricsForTrack(tr.id).then(() => {
+        if (state.currentTrack && state.currentTrack.id === tr.id) syncLyricsHighlight(true);
+      });
+    }
     maybeRefillWave();
     if (state.djMode) {
       analyzeTrackForDj(tr);
@@ -3593,6 +5052,41 @@ function togglePlayPause() {
   else audio.pause();
 }
 
+async function continueWaveAfterTrack(tr) {
+  if (!tr || !tr.id) return;
+  const myWaveGen = ++state.waveGen;
+  state.waveActive = true;
+  state.waveSourceView = null;
+  state.waveMode = "balanced";
+  state.waveMood = "any";
+  state.waveActivity = "any";
+  state.waveGenre = "any";
+  state.waveLanguage = "any";
+  state.waveEra = "any";
+  state.waveSeedArtistId = null;
+  state.waveSeedArtistIds = null;
+  state.waveSeedQueries = null;
+  state.waveSeedTrackId = tr.id;
+  state.waveLabel = `Волна · ${tr.title}`;
+  state.wavePlayedIds = new Set([tr.id]);
+  showToast(`Продолжаю волну по треку «${tr.title}»...`);
+  try {
+    const res = await apiPost("/api/wave", {
+      mode: "balanced",
+      seedTrackId: tr.id,
+      excludeIds: [tr.id],
+      count: 25,
+    });
+    if (myWaveGen !== state.waveGen) return;
+    const tracks = (res.tracks || []).filter((t) => String(t.id) !== String(tr.id));
+    if (!tracks.length) return;
+    tracks.forEach((t) => state.wavePlayedIds.add(t.id));
+    state.queue = state.queue.concat(tracks);
+    state.queueIdx = state.queue.length - tracks.length;
+    loadAndPlayTrack(state.queue[state.queueIdx]);
+  } catch (e) {}
+}
+
 function playNext() {
   if (!state.queue.length) return;
   if (state.repeat === "one") { audio.currentTime = 0; audio.play().catch(() => {}); return; }
@@ -3601,6 +5095,10 @@ function playNext() {
   else if (nextIdx >= state.queue.length) {
     if (state.repeat === "all") nextIdx = 0;
     else if (state.waveActive) { maybeRefillWave(); return; }
+    else if (state.config.autoContinueWave !== false && state.currentTrack) {
+      continueWaveAfterTrack(state.currentTrack);
+      return;
+    }
     else return;
   }
   state.queueIdx = nextIdx;
@@ -3617,6 +5115,8 @@ function playPrev() {
 function updatePlayerUI() {
   const tr = state.currentTrack;
   document.getElementById("btnPlayPause").textContent = state.playing ? "⏸" : "▶";
+  const npOv = document.getElementById("nowPlayingOverlay");
+  if (npOv) npOv.classList.toggle("is-playing", !!(state.playing && !audio.paused));
   const heroBtn = document.getElementById("btnHeroWave");
   if (heroBtn) {
     heroBtn.textContent = state.waveActive && state.playing ? "⏸" : "▶";
@@ -3637,8 +5137,9 @@ function highlightPlayingRows() {
   });
 }
 
-function syncPresence() {
+function syncPresence(lyricOnly = false) {
   const tr = state.currentTrack;
+  const showLyricsInDc = state.config.discordLyrics !== false;
   window.zvukApp.updatePresence(
     tr
       ? {
@@ -3649,6 +5150,8 @@ function syncPresence() {
           duration: audio.duration || tr.duration || 0,
           currentTime: audio.currentTime || 0,
           playing: !audio.paused,
+          lyricLine: showLyricsInDc && !audio.paused ? (state.activeLyricText || "") : "",
+          lyricOnly: !!lyricOnly,
         }
       : null
   );
@@ -3686,20 +5189,134 @@ async function fetchLyricsForTrack(tid) {
   }
 }
 
+let previewLyricsTrack = null;
+async function openTrackLyricsPreview(tr) {
+  if (!tr || !tr.id) return;
+  const isCurrent = !!(state.currentTrack && String(state.currentTrack.id) === String(tr.id));
+  showToast(`Ищу текст «${tr.title}»...`);
+  const lyr = await fetchLyricsForTrack(tr.id);
+  const hasLyr = !!(lyr && lyr.lines && lyr.lines.length);
+  if (!hasLyr) {
+    showToast(`У трека «${tr.title}» нет текста`);
+    return;
+  }
+  const toastEl = document.getElementById("toast");
+  if (toastEl) toastEl.classList.add("hidden");
+
+  if (isCurrent) {
+    state.nowPlayingTab = "lyrics";
+    state.nowPlayingPreferredTab = "lyrics";
+    state.nowPlayingCentered = false;
+    setNowPlayingOpen(true);
+    renderNowPlaying();
+    return;
+  }
+
+  // Non-destructive Read-Only Preview Modal — NEVER interrupts currently playing track!
+  previewLyricsTrack = tr;
+  document.getElementById("lpCover").style.backgroundImage = tr.cover ? `url('${tr.cover}')` : "";
+  document.getElementById("lpTitle").textContent = tr.title || "Текст песни";
+  document.getElementById("lpArtist").textContent = tr.artists || "";
+  const fullText = lyr.lines.map((ln) => ln.text || "").join("\n").trim();
+  const lpBody = document.getElementById("lpBody");
+  lpBody.textContent = fullText;
+  lpBody.oncontextmenu = (ev) => {
+    ev.preventDefault();
+    openLyricsCopyMenu(ev.clientX, ev.clientY, "", fullText, tr);
+  };
+  document.getElementById("lyricsPreviewModal").classList.remove("hidden");
+}
+
+function openLyricsCopyMenu(x, y, lineText, fullText, targetTrack = null) {
+  const menu = document.getElementById("ctxMenu");
+  if (!menu) return;
+  menu.classList.remove("artist-picker-menu");
+  const sel = window.getSelection ? window.getSelection().toString().trim() : "";
+  const items = [];
+  if (sel) {
+    items.push({ label: "⧉ Скопировать выделенное", fn: () => copyTextToClipboard(sel, "Выделенный фрагмент скопирован") });
+  }
+  if (lineText && lineText.trim() && lineText.trim() !== "♪") {
+    items.push({ label: "⧉ Скопировать эту строчку", fn: () => copyTextToClipboard(lineText.trim(), "Строчка скопирована") });
+  }
+  items.push({ label: "⧉ Скопировать весь текст", fn: () => copyTextToClipboard(fullText, "Весь текст песни скопирован") });
+  const trForAi = targetTrack || state.currentTrack;
+  if (isAiReady() && trForAi && fullText && fullText.length > 30) {
+    items.push({
+      label: "✦ Объяснить смысл текста (ИИ)",
+      fn: async () => {
+        const tr = trForAi;
+        showToast("✦ Анализирую смысл и настроение текста...");
+        try {
+          const res = await apiPost("/api/lyrics-explain", {
+            artist: tr.artists,
+            title: tr.title,
+            lyrics: sel || fullText.slice(0, 520),
+          });
+          if (res && res.explanation) {
+            const toastEl = document.getElementById("toast");
+            if (toastEl) toastEl.classList.add("hidden");
+            const oldPop = document.getElementById("lyricsExplainPop");
+            if (oldPop) oldPop.remove();
+            const pop = document.createElement("div");
+            pop.id = "lyricsExplainPop";
+            pop.className = "lyrics-explain-pop";
+            pop.innerHTML = `<div class="le-head"><span>✦ Смысл и атмосфера · ${esc(res.model || "ИИ")}</span><button class="icon-btn small" id="closeLyricsExplain">✕</button></div><div class="le-body">${esc(res.explanation)}</div>`;
+            document.body.appendChild(pop);
+            document.getElementById("closeLyricsExplain").addEventListener("click", () => pop.remove());
+          } else {
+            showToast("Не удалось разобрать текст");
+          }
+        } catch (e) {
+          showToast("Ошибка ИИ: " + e.message);
+        }
+      },
+    });
+  }
+  menu.innerHTML = items.map((it, i) => `<button class="ctx-item" data-lctx="${i}">${esc(it.label)}</button>`).join("");
+  menu.classList.remove("hidden");
+  const mw = 230, mh = 12 + items.length * 38;
+  menu.style.left = Math.max(8, Math.min(x, window.innerWidth - mw - 12)) + "px";
+  menu.style.top = Math.max(8, Math.min(y, window.innerHeight - mh - 12)) + "px";
+  menu.querySelectorAll("[data-lctx]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      menu.classList.add("hidden");
+      items[Number(btn.dataset.lctx)].fn();
+    });
+  });
+}
+
+function getLyricsResumeBtnFor(container) {
+  if (!container) return null;
+  if (container.id === "npLyricsContainer") return document.getElementById("npLyricsResumeBtn");
+  if (container.id === "drawerBody") return document.getElementById("drawerLyricsResumeBtn");
+  return container.parentElement ? container.parentElement.querySelector("[data-lyrics-resume]") : null;
+}
+
 function renderLyricsInto(container, lyrData) {
+  const resumeBtn = getLyricsResumeBtnFor(container);
+  if (resumeBtn) resumeBtn.classList.add("hidden");
   if (!lyrData || !lyrData.lines || !lyrData.lines.length) {
     container.innerHTML = `<div class="loading-state">Текст для этого трека не найден</div>`;
     return;
   }
   const isSynced = lyrData.type === "synced";
+  const fullLyricsText = lyrData.lines.map((ln) => ln.text || "").join("\n").trim();
   container.classList.toggle("plain-mode", !isSynced);
 
   if (!isSynced) {
     container.innerHTML =
-      `<div class="lyrics-plain-note">Текст без синхронизации по времени</div>` +
+      `<div class="lyrics-plain-note"><span>Текст без синхронизации по времени</span></div>` +
       lyrData.lines
-        .map((ln) => `<div class="lyric-line plain-line">${esc(ln.text || "\u00A0")}</div>`)
+        .map((ln) => `<div class="lyric-line plain-line" style="user-select:text;">${esc(ln.text || "\u00A0")}</div>`)
         .join("");
+    container.querySelectorAll(".lyric-line").forEach((el) => {
+      el.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        openLyricsCopyMenu(e.clientX, e.clientY, el.textContent, fullLyricsText);
+      });
+    });
     container.scrollTop = 0;
     return;
   }
@@ -3708,9 +5325,44 @@ function renderLyricsInto(container, lyrData) {
     .map((ln, idx) => `<div class="lyric-line synced-line" data-lidx="${idx}" data-ltime="${ln.time !== null ? ln.time : ""}">${esc(ln.text || "♪")}</div>`)
     .join("");
   container.querySelectorAll(".lyric-line").forEach((el) => {
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      openLyricsCopyMenu(e.clientX, e.clientY, el.textContent, fullLyricsText);
+    });
+  });
+
+  if (!container.dataset.lyricsScrollBound) {
+    container.dataset.lyricsScrollBound = "1";
+    const onManualScroll = () => {
+      if (container.querySelector(".lyric-line.synced-line")) {
+        state.lyricsManualPauseUntil = Date.now() + 6500;
+        const rb = getLyricsResumeBtnFor(container);
+        if (rb) rb.classList.remove("hidden");
+      }
+    };
+    container.addEventListener("wheel", onManualScroll, { passive: true });
+    container.addEventListener("touchmove", onManualScroll, { passive: true });
+    container.addEventListener("mousedown", (e) => {
+      if (container.querySelector(".lyric-line.synced-line") && e.offsetX >= container.clientWidth - 18) {
+        onManualScroll();
+      }
+    });
+  }
+  if (resumeBtn && !resumeBtn.dataset.resumeBound) {
+    resumeBtn.dataset.resumeBound = "1";
+    resumeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.lyricsManualPauseUntil = 0;
+      resumeBtn.classList.add("hidden");
+      syncLyricsHighlight(true);
+    });
+  }
+  container.querySelectorAll(".lyric-line").forEach((el) => {
     el.addEventListener("click", () => {
       const tm = parseFloat(el.dataset.ltime);
       if (!isNaN(tm)) {
+        state.lyricsManualPauseUntil = 0;
+        if (resumeBtn) resumeBtn.classList.add("hidden");
         audio.currentTime = tm;
         if (audio.paused) audio.play().catch(() => {});
         syncLyricsHighlight(true);
@@ -3738,8 +5390,20 @@ function syncLyricsHighlight(force = false) {
     }
   }
 
-  if (!force && activeIdx === state.activeLyricIdx) return;
+  const changed = activeIdx !== state.activeLyricIdx;
+  if (!force && !changed) return;
   state.activeLyricIdx = activeIdx;
+
+  // Update live Discord lyric line when synced line changes
+  const nextLineText = activeIdx >= 0 && lyr.lines[activeIdx] ? String(lyr.lines[activeIdx].text || "").trim() : "";
+  if (nextLineText !== state.activeLyricText) {
+    state.activeLyricText = nextLineText;
+    if (state.config.discordRpc !== false && state.config.discordLyrics !== false && !audio.paused) {
+      syncPresence(true);
+    }
+  }
+
+  const manualPaused = !force && Date.now() < (state.lyricsManualPauseUntil || 0);
 
   const containers = [];
   if (state.drawerOpen && state.drawerTab === "lyrics") containers.push(document.getElementById("drawerBody"));
@@ -3751,12 +5415,16 @@ function syncLyricsHighlight(force = false) {
       el.classList.toggle("active", idx === activeIdx);
       el.classList.toggle("past", idx < activeIdx);
     });
-    if (activeIdx >= 0 && lines[activeIdx]) {
-      const line = lines[activeIdx];
-      const lineRect = line.getBoundingClientRect();
-      const boxRect = box.getBoundingClientRect();
-      const targetTop = box.scrollTop + (lineRect.top - boxRect.top) - box.clientHeight / 2 + lineRect.height / 2;
-      box.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+    const rb = getLyricsResumeBtnFor(box);
+    if (!manualPaused) {
+      if (rb) rb.classList.add("hidden");
+      if (activeIdx >= 0 && lines[activeIdx]) {
+        const line = lines[activeIdx];
+        const lineRect = line.getBoundingClientRect();
+        const boxRect = box.getBoundingClientRect();
+        const targetTop = box.scrollTop + (lineRect.top - boxRect.top) - box.clientHeight / 2 + lineRect.height / 2;
+        box.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+      }
     }
   }
 }
@@ -3775,8 +5443,14 @@ async function fetchTrackInfo(tid) {
 // Drawer & Fullscreen Now Playing
 function openDrawer(tab) {
   if (state.nowPlayingOpen) {
-    state.nowPlayingTab = tab;
-    state.nowPlayingPreferredTab = tab;
+    if (!state.nowPlayingCentered && state.nowPlayingTab === tab) {
+      // Clicking the already-active drawer button toggles back to centered cover without jumping/re-animating
+      state.nowPlayingCentered = true;
+    } else {
+      state.nowPlayingTab = tab;
+      state.nowPlayingPreferredTab = tab;
+      state.nowPlayingCentered = (tab === "lyrics" && !state.nowPlayingHasLyrics);
+    }
     renderNowPlaying();
     return;
   }
@@ -3794,7 +5468,9 @@ function openDrawer(tab) {
 
 async function renderDrawer() {
   const body = document.getElementById("drawerBody");
+  const drResume = document.getElementById("drawerLyricsResumeBtn");
   if (state.drawerTab === "queue") {
+    if (drResume) drResume.classList.add("hidden");
     const syncBar = `<div style="display:flex;justify-content:flex-end;margin-bottom:8px;"><button class="secondary-btn" id="btnDrawerSync" style="padding:5px 12px;font-size:12px;">↻ Синхр. с телефоном</button></div>`;
     if (!state.queue.length) {
       body.innerHTML = syncBar + `<div class="loading-state">Очередь пуста</div>`;
@@ -3804,7 +5480,7 @@ async function renderDrawer() {
         state.queue
           .map(
             (t, idx) => `
-          <div class="queue-item ${idx === state.queueIdx ? "active" : ""}" data-qidx="${idx}">
+          <div class="queue-item ${idx === state.queueIdx ? "active" : ""}" data-draggable="1" data-qidx="${idx}" data-qtid="${esc(t.id)}">
             <div class="q-cover" style="${t.cover ? `background-image:url('${esc(t.cover)}')` : ""}"></div>
             <div class="q-meta"><div class="q-title">${esc(t.title)}</div><div class="q-art">${esc(t.artists)}</div></div>
             <div class="q-actions">
@@ -3814,13 +5490,32 @@ async function renderDrawer() {
           </div>`
           )
           .join("");
+      const bindDrawerDrag = attachSmoothListDrag(body, {
+        rowSelector: ".queue-item",
+        idxAttr: "qidx",
+        scrollEl: body,
+        getItem: (i) => state.queue[i],
+        onDropAt: (srcIdx, targetIdx, dropAfter) => {
+          let toIdx = dropAfter ? targetIdx + 1 : targetIdx;
+          if (srcIdx < toIdx) toIdx -= 1;
+          toIdx = Math.max(0, Math.min(state.queue.length - 1, toIdx));
+          reorderQueueItem(srcIdx, toIdx);
+        },
+      });
       body.querySelectorAll(".queue-item").forEach((el) => {
         el.addEventListener("click", (e) => {
+          if (Date.now() < suppressClickAfterDragUntil) { e.preventDefault(); e.stopPropagation(); return; }
           if (e.target.dataset.likeTid) { e.stopPropagation(); toggleLike(e.target.dataset.likeTid, e.target); return; }
           if (e.target.dataset.qadd) { e.stopPropagation(); openAddToPlaylistModal([e.target.dataset.qadd]); return; }
           state.queueIdx = Number(el.dataset.qidx);
           loadAndPlayTrack(state.queue[state.queueIdx]);
         });
+        el.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          const trQ = state.queue[Number(el.dataset.qidx)];
+          if (trQ) openTrackContextMenu(e.clientX, e.clientY, trQ);
+        });
+        bindDrawerDrag(el);
       });
     }
     const sBtn = document.getElementById("btnDrawerSync");
@@ -3851,6 +5546,7 @@ async function openNowPlaying() {
 async function renderNowPlaying() {
   const tr = state.currentTrack;
   if (!tr) return;
+  const myNpGen = ++state.npRenderGen;
   const badge = document.getElementById("npSourceBadge");
   badge.textContent = state.waveLabel || "Звук";
   badge.classList.toggle("clickable", !!state.waveSourceView);
@@ -3864,8 +5560,8 @@ async function renderNowPlaying() {
   const tabLyrics = document.getElementById("npTabLyrics");
   const box = document.getElementById("npLyricsContainer");
 
-  const lyr = await fetchLyricsForTrack(tr.id);
-  if (!state.currentTrack || state.currentTrack.id !== tr.id || !state.nowPlayingOpen) return;
+  const lyr = state.lyricsCache[tr.id] || await fetchLyricsForTrack(tr.id);
+  if (myNpGen !== state.npRenderGen || !state.currentTrack || state.currentTrack.id !== tr.id || !state.nowPlayingOpen) return;
 
   const hasLyrics = !!(lyr && lyr.lines && lyr.lines.length);
   state.nowPlayingHasLyrics = hasLyrics;
@@ -3880,15 +5576,28 @@ async function renderNowPlaying() {
     b.classList.toggle("active", isAct);
   });
 
+  const npResume = document.getElementById("npLyricsResumeBtn");
+  if (npResume) npResume.classList.add("hidden");
   if (showCentered) {
+    state.npLastPanelMode = "centered";
     npBody.classList.add("centered");
     return;
   }
   npBody.classList.remove("centered");
 
-  box.classList.remove("queue-mode", "plain-mode", "info-mode", "np-panel-anim");
-  void box.offsetWidth;
-  box.classList.add("np-panel-anim");
+  const nextPanelMode = `${state.nowPlayingTab}:${tr.id}`;
+  const shouldAnim = state.npLastPanelMode !== nextPanelMode && !state.npLastPanelMode.startsWith(`${state.nowPlayingTab}:`);
+  const prevScrollTop = state.nowPlayingTab === "queue" && state.npLastPanelMode.startsWith("queue:") ? box.scrollTop : 0;
+  state.npLastPanelMode = nextPanelMode;
+
+  box.classList.remove("queue-mode", "plain-mode", "info-mode");
+  if (shouldAnim) {
+    box.classList.remove("np-panel-anim");
+    void box.offsetWidth;
+    box.classList.add("np-panel-anim");
+  } else {
+    box.classList.remove("np-panel-anim");
+  }
 
   if (state.nowPlayingTab === "queue") {
     box.classList.add("queue-mode");
@@ -3899,7 +5608,7 @@ async function renderNowPlaying() {
     box.innerHTML = state.queue
       .map(
         (t, idx) => `
-      <div class="queue-item ${idx === state.queueIdx ? "active" : ""}" data-npqidx="${idx}">
+      <div class="queue-item ${idx === state.queueIdx ? "active" : ""}" data-draggable="1" data-npqidx="${idx}" data-qtid="${esc(t.id)}">
         <div class="q-cover" style="${t.cover ? `background-image:url('${esc(t.cover)}')` : ""}"></div>
         <div class="q-meta"><div class="q-title">${esc(t.title)}</div><div class="q-art">${esc(t.artists)}</div></div>
         <div class="q-actions">
@@ -3909,13 +5618,33 @@ async function renderNowPlaying() {
       </div>`
       )
       .join("");
+    if (prevScrollTop > 0) box.scrollTop = prevScrollTop;
+    const bindNpQDrag = attachSmoothListDrag(box, {
+      rowSelector: ".queue-item",
+      idxAttr: "npqidx",
+      scrollEl: box,
+      getItem: (i) => state.queue[i],
+      onDropAt: (srcIdx, targetIdx, dropAfter) => {
+        let toIdx = dropAfter ? targetIdx + 1 : targetIdx;
+        if (srcIdx < toIdx) toIdx -= 1;
+        toIdx = Math.max(0, Math.min(state.queue.length - 1, toIdx));
+        reorderQueueItem(srcIdx, toIdx);
+      },
+    });
     box.querySelectorAll(".queue-item").forEach((el) => {
       el.addEventListener("click", (e) => {
+        if (Date.now() < suppressClickAfterDragUntil) { e.preventDefault(); e.stopPropagation(); return; }
         if (e.target.dataset.likeTid) { e.stopPropagation(); toggleLike(e.target.dataset.likeTid, e.target); return; }
         if (e.target.dataset.qadd) { e.stopPropagation(); openAddToPlaylistModal([e.target.dataset.qadd]); return; }
         state.queueIdx = Number(el.dataset.npqidx);
         loadAndPlayTrack(state.queue[state.queueIdx]);
       });
+      el.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        const trQ = state.queue[Number(el.dataset.npqidx)];
+        if (trQ) openTrackContextMenu(e.clientX, e.clientY, trQ);
+      });
+      bindNpQDrag(el);
     });
     return;
   }
@@ -3992,6 +5721,30 @@ async function renderNowPlaying() {
       }
     `;
     bindFactsEvents(box, info.facts, { artistId: info.artistId });
+    // Non-blocking background AI facts enrichment (so "Об артисте" opens in <300ms!)
+    if (info.artistId && info.hasAiEngine && !state.aiFactsLoaded[info.artistId]) {
+      state.aiFactsLoaded[info.artistId] = true;
+      const aidBg = info.artistId;
+      const tidBg = tr.id;
+      apiPost("/api/artist-more-facts", {
+        artistId: aidBg,
+        existing: (info.facts || []).map((x) => x.text),
+      })
+        .then((res) => {
+          const fresh = (res && res.facts) || [];
+          if (!fresh.length) return;
+          info.facts = (info.facts || []).concat(fresh);
+          if (state.currentTrack && state.currentTrack.id === tidBg && state.nowPlayingOpen && state.nowPlayingTab === "info") {
+            const strip = box.querySelector(".facts-strip");
+            if (strip) {
+              const startIdx = info.facts.length - fresh.length;
+              fresh.forEach((f, i) => strip.insertAdjacentHTML("beforeend", renderFactCardHtml(f, startIdx + i)));
+              bindFactsEvents(box, info.facts, { artistId: aidBg });
+            }
+          }
+        })
+        .catch(() => {});
+    }
     const openAr = document.getElementById("npOpenArtistName");
     if (openAr) openAr.addEventListener("click", () => { setNowPlayingOpen(false); navigate({ type: "artist", id: info.artistId }); });
     const waveAr = document.getElementById("npWaveArtistBtn");
@@ -4022,10 +5775,13 @@ async function renderNowPlaying() {
           navigate({ type: "release", id: st.releaseId });
           return;
         }
-        if (e.target.dataset.simArt !== undefined && st.artistIds && st.artistIds[0]) {
+        if (e.target.dataset.simArt !== undefined) {
           e.stopPropagation();
-          setNowPlayingOpen(false);
-          navigate({ type: "artist", id: st.artistIds[0] });
+          if (openArtistOrPicker(e, st, true)) return;
+          if (st.artistIds && st.artistIds[0]) {
+            setNowPlayingOpen(false);
+            navigate({ type: "artist", id: st.artistIds[0] });
+          }
           return;
         }
         state.waveActive = false;
@@ -4085,6 +5841,7 @@ async function boot() {
   try {
     state.config = await apiGet("/api/config");
     document.body.classList.toggle("theme-light", state.config.theme === "light");
+    updateAiStatusPill();
     if (!state.config.eq) {
       state.config.eq = { enabled: false, preset: "yandex_mine", preamp: -12, gains: [...EQ_PRESETS.yandex_mine.gains] };
     }
@@ -4112,6 +5869,7 @@ async function boot() {
     syncFromPhone(false);
     navigate({ type: "home" });
     setTimeout(() => runStartupUpdateCheck(), 2500);
+    setTimeout(() => maybeShowWelcomeModal(), 900);
   } catch (e) {
     renderLoginView(document.getElementById("mainContent"));
   } finally {
@@ -4215,19 +5973,31 @@ document.getElementById("playerMoreBtn").addEventListener("click", openCurrentTr
 document.getElementById("npMoreBtn").addEventListener("click", openCurrentTrackMenu);
 document.getElementById("npCover").addEventListener("contextmenu", openCurrentTrackMenu);
 document.querySelector(".player-track").addEventListener("contextmenu", openCurrentTrackMenu);
-async function openCurrentTrackArtist() {
+async function openCurrentTrackArtist(e) {
+  if (e && typeof e.stopPropagation === "function") e.stopPropagation();
   if (window.getSelection && window.getSelection().toString()) return;
   const tr = state.currentTrack;
   if (!tr) return;
-  let aid = tr.artistIds && tr.artistIds[0];
-  if (!aid && tr.id) {
+  const existing = getArtistsListForItem(tr);
+  const looksMulti = String(tr.artists || "").includes(",");
+  if (existing.length > 1 || (existing.length === 1 && !looksMulti)) {
+    openArtistOrPicker(e, tr, true);
+    return;
+  }
+  if (tr.id) {
     const info = await fetchTrackInfo(tr.id);
-    if (info && info.artistId) aid = info.artistId;
+    if (info && info.artistsList && info.artistsList.length) {
+      tr.artistsList = info.artistsList;
+      openArtistOrPicker(e, tr, true);
+      return;
+    }
+    if (info && info.artistId) {
+      setNowPlayingOpen(false);
+      navigate({ type: "artist", id: info.artistId });
+      return;
+    }
   }
-  if (aid) {
-    setNowPlayingOpen(false);
-    navigate({ type: "artist", id: aid });
-  }
+  if (existing.length) openArtistOrPicker(e, tr, true);
 }
 
 async function openCurrentTrackRelease() {
@@ -4246,15 +6016,35 @@ async function openCurrentTrackRelease() {
 }
 
 let activeClipUrl = "";
+let clipVolTimers = [];
+function sendClipVolume(iframe) {
+  try {
+    if (!iframe || !iframe.contentWindow) return;
+    // Scale gently (max 50%) so YouTube clips never blast at 100% loudness!
+    const appVol = typeof state.config.volume === "number" ? state.config.volume : 0.6;
+    const ytVol = Math.max(10, Math.min(50, Math.round(appVol * 55)));
+    iframe.contentWindow.postMessage(JSON.stringify({ event: "command", func: "setVolume", args: [ytVol] }), "*");
+  } catch (e) {}
+}
 function openClipModal(clip) {
   if (!clip || !clip.videoId) return;
   if (!audio.paused) audio.pause();
+  clipVolTimers.forEach((t) => clearTimeout(t));
+  clipVolTimers = [];
   activeClipUrl = clip.url || `https://www.youtube.com/watch?v=${clip.videoId}`;
   document.getElementById("clipModalTitle").textContent = clip.title || "Клип";
-  document.getElementById("clipIframe").src = `https://www.youtube.com/embed/${encodeURIComponent(clip.videoId)}?autoplay=1&rel=0&modestbranding=1`;
+  const iframe = document.getElementById("clipIframe");
+  iframe.onload = () => {
+    sendClipVolume(iframe);
+    clipVolTimers.push(setTimeout(() => sendClipVolume(iframe), 500));
+    clipVolTimers.push(setTimeout(() => sendClipVolume(iframe), 1400));
+  };
+  iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(clip.videoId)}?autoplay=1&rel=0&modestbranding=1&enablejsapi=1`;
   document.getElementById("clipModal").classList.remove("hidden");
 }
 function closeClipModal() {
+  clipVolTimers.forEach((t) => clearTimeout(t));
+  clipVolTimers = [];
   document.getElementById("clipModal").classList.add("hidden");
   document.getElementById("clipIframe").src = "";
 }
@@ -4309,16 +6099,29 @@ document.getElementById("playerTrackWaveBtn").addEventListener("click", () => {
   if (state.currentTrack) startTrackWave(state.currentTrack.id, state.currentTrack.title);
   else showToast("Сначала включи трек");
 });
+function getCustomEqPresets() {
+  return Array.isArray(state.config.customEqPresets) ? state.config.customEqPresets : [];
+}
+
 function renderEqModal() {
   const eq = state.config.eq || { enabled: false, preset: "yandex_mine", preamp: -12, gains: [...EQ_PRESETS.yandex_mine.gains] };
   document.getElementById("eqEnabledToggle").checked = !!eq.enabled;
   document.getElementById("eqPreampSlider").value = eq.preamp ?? 0;
   document.getElementById("eqPreampVal").textContent = `${eq.preamp > 0 ? "+" : ""}${eq.preamp} dB`;
 
+  const customList = getCustomEqPresets();
   const pBar = document.getElementById("eqPresetsBar");
-  pBar.innerHTML = Object.entries(EQ_PRESETS)
-    .map(([key, p]) => `<button class="chip ${eq.preset === key ? "active" : ""}" data-eqpreset="${key}">${esc(p.name)}</button>`)
+  const builtInHtml = Object.entries(EQ_PRESETS)
+    .map(([key, p]) => `<button type="button" class="chip ${eq.preset === key ? "active" : ""}" data-eqpreset="${key}">${esc(p.name)}</button>`)
     .join("");
+  const customHtml = customList
+    .map(
+      (cp) =>
+        `<span class="chip eq-chip-wrap ${eq.preset === cp.id ? "active" : ""}" data-eqcustom="${esc(cp.id)}"><span>${esc(cp.name)}</span><button type="button" class="chip-del-x" data-eqdel="${esc(cp.id)}" title="Удалить пресет">✕</button></span>`
+    )
+    .join("");
+  pBar.innerHTML = builtInHtml + customHtml;
+
   pBar.querySelectorAll("[data-eqpreset]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const k = btn.dataset.eqpreset;
@@ -4329,6 +6132,33 @@ function renderEqModal() {
       renderEqModal();
       apiPost("/api/config", { eq: state.config.eq }).catch(() => {});
       showToast(`Эквалайзер: ${pr.name}`);
+    });
+  });
+
+  pBar.querySelectorAll("[data-eqcustom]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("[data-eqdel]")) return;
+      const cp = customList.find((x) => x.id === el.dataset.eqcustom);
+      if (!cp) return;
+      state.config.eq = { enabled: true, preset: cp.id, preamp: Number(cp.preamp || 0), gains: [...(cp.gains || EQ_PRESETS.flat.gains)] };
+      ensureWebAudioEQ();
+      applyEqNodes();
+      renderEqModal();
+      apiPost("/api/config", { eq: state.config.eq }).catch(() => {});
+      showToast(`Эквалайзер: ${cp.name}`);
+    });
+  });
+
+  pBar.querySelectorAll("[data-eqdel]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const delId = btn.dataset.eqdel;
+      const nextCustom = getCustomEqPresets().filter((x) => x.id !== delId);
+      state.config.customEqPresets = nextCustom;
+      if (state.config.eq && state.config.eq.preset === delId) state.config.eq.preset = "custom";
+      renderEqModal();
+      apiPost("/api/config", { customEqPresets: nextCustom, eq: state.config.eq }).catch(() => {});
+      showToast("Пресет удалён");
     });
   });
 
@@ -4386,12 +6216,39 @@ document.getElementById("eqPreampSlider").addEventListener("input", (e) => {
 document.getElementById("eqPreampSlider").addEventListener("change", () => {
   apiPost("/api/config", { eq: state.config.eq }).catch(() => {});
 });
+document.getElementById("btnSaveCustomEq").addEventListener("click", () => {
+  const inp = document.getElementById("eqCustomNameInput");
+  const name = (inp ? inp.value : "").trim();
+  if (!name) {
+    showToast("Введи название пресета");
+    if (inp) inp.focus();
+    return;
+  }
+  const eq = state.config.eq || { enabled: true, preamp: 0, gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+  const list = getCustomEqPresets().filter((x) => x.name.toLowerCase() !== name.toLowerCase());
+  const id = "user_" + Date.now();
+  list.push({ id, name, preamp: Number(eq.preamp || 0), gains: [...(eq.gains || EQ_PRESETS.flat.gains)] });
+  state.config.customEqPresets = list;
+  state.config.eq = { enabled: true, preset: id, preamp: Number(eq.preamp || 0), gains: [...(eq.gains || EQ_PRESETS.flat.gains)] };
+  if (inp) inp.value = "";
+  ensureWebAudioEQ();
+  applyEqNodes();
+  renderEqModal();
+  apiPost("/api/config", { customEqPresets: list, eq: state.config.eq }).catch(() => {});
+  showToast(`Пресет «${name}» сохранён!`);
+});
+document.getElementById("eqModal").addEventListener("click", (e) => {
+  if (e.target.id === "eqModal") document.getElementById("eqModal").classList.add("hidden");
+});
 
 document.getElementById("btnSleepTimer").addEventListener("click", () => {
   document.getElementById("sleepModal").classList.remove("hidden");
 });
 document.getElementById("closeSleepModal").addEventListener("click", () => {
   document.getElementById("sleepModal").classList.add("hidden");
+});
+document.getElementById("sleepModal").addEventListener("click", (e) => {
+  if (e.target.id === "sleepModal") document.getElementById("sleepModal").classList.add("hidden");
 });
 document.querySelectorAll("[data-sleep]").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -4605,6 +6462,7 @@ function openPlaylistContextMenu(x, y, pl) {
 }
 
 function showMenuAt(menu, items, x, y) {
+  menu.classList.remove("artist-picker-menu");
   menu.innerHTML = items
     .map((it, idx) => (it.sep ? `<div class="ctx-sep"></div>` : `<button class="ctx-item" data-ctxidx="${idx}">${it.icon ? it.icon + " " : ""}${esc(it.label)}</button>`))
     .join("");
@@ -4673,18 +6531,21 @@ function openTrackContextMenu(x, y, tr, onRemove = null) {
     { sep: true },
     {
       label: "♫ Показать текст песни",
-      fn: () => {
-        if (!state.currentTrack || state.currentTrack.id !== tr.id) playQueue([tr], 0);
-        state.nowPlayingTab = "lyrics"; state.nowPlayingPreferredTab = "lyrics"; state.nowPlayingCentered = false;
-        setNowPlayingOpen(true); renderNowPlaying();
-      },
+      fn: () => openTrackLyricsPreview(tr),
     },
     {
       label: "ⓘ О треке и артисте",
       fn: () => {
-        if (!state.currentTrack || state.currentTrack.id !== tr.id) playQueue([tr], 0);
-        state.nowPlayingTab = "info"; state.nowPlayingPreferredTab = "info";
-        setNowPlayingOpen(true); renderNowPlaying();
+        if (state.currentTrack && String(state.currentTrack.id) === String(tr.id)) {
+          state.nowPlayingTab = "info"; state.nowPlayingPreferredTab = "info"; state.nowPlayingCentered = false;
+          setNowPlayingOpen(true); renderNowPlaying();
+        } else if (tr.artistIds && tr.artistIds[0]) {
+          navigate({ type: "artist", id: tr.artistIds[0] });
+        } else if (tr.releaseId) {
+          navigate({ type: "release", id: tr.releaseId });
+        } else {
+          showToast("Информация доступна для текущего трека или на странице артиста");
+        }
       },
     },
     ...(tr.artistIds && tr.artistIds[0] ? [{ label: `Перейти к артисту (${tr.artists.split(",")[0]})`, fn: () => navigate({ type: "artist", id: tr.artistIds[0] }) }] : []),
@@ -4709,9 +6570,22 @@ document.addEventListener("click", (e) => {
   const m = document.getElementById("ctxMenu");
   if (m) m.classList.add("hidden");
   if (qsDrop && !e.target.closest(".titlebar-search")) qsDrop.classList.add("hidden");
+  if (!e.target.closest(".synth-search-wrap")) {
+    document.querySelectorAll(".synth-drop").forEach((d) => d.classList.add("hidden"));
+  }
 });
 
 document.addEventListener("keydown", (e) => {
+  if (e.code === "Escape") {
+    document.querySelectorAll(".synth-drop").forEach((d) => d.classList.add("hidden"));
+    if (qsDrop) qsDrop.classList.add("hidden");
+    const lb = document.getElementById("imageLightboxModal");
+    if (lb && !lb.classList.contains("hidden")) { lb.classList.add("hidden"); return; }
+    const lpm = document.getElementById("lyricsPreviewModal");
+    if (lpm && !lpm.classList.contains("hidden")) { lpm.classList.add("hidden"); return; }
+    const wm = document.getElementById("welcomeModal");
+    if (wm && !wm.classList.contains("hidden")) { dismissWelcomeModal(); return; }
+  }
   if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) return;
   if (e.code === "Space") {
     e.preventDefault();
@@ -4828,11 +6702,19 @@ async function refreshOllamaManager() {
     for (const rec of (st.recommended || [])) {
       seen.add(rec.name);
       const inst = installedMap.get(rec.name);
-      rows.push({ name: rec.name, size: inst ? `${(inst.sizeMb / 1024).toFixed(1)} ГБ` : rec.size, desc: rec.desc, installed: !!inst });
+      rows.push({
+        name: rec.name,
+        title: rec.title || rec.name,
+        size: inst ? `${(inst.sizeMb / 1024).toFixed(1)} ГБ` : rec.size,
+        desc: rec.desc,
+        featured: !!rec.featured,
+        badge: rec.badge || "",
+        installed: !!inst,
+      });
     }
     for (const m of (st.models || [])) {
       if (!seen.has(m.name)) {
-        rows.push({ name: m.name, size: `${(m.sizeMb / 1024).toFixed(1)} ГБ`, desc: "Установленная локальная модель", installed: true });
+        rows.push({ name: m.name, title: m.name, size: `${(m.sizeMb / 1024).toFixed(1)} ГБ`, desc: "Установленная локальная модель", featured: false, badge: "", installed: true });
       }
     }
 
@@ -4840,9 +6722,10 @@ async function refreshOllamaManager() {
       .map((r) => {
         const isAct = r.installed && activeName === r.name;
         return `
-        <div class="ollama-model-row ${isAct ? "active-model" : ""}">
+        <div class="ollama-model-row ${isAct ? "active-model" : ""} ${r.featured ? "featured-model" : ""}">
           <div class="ollama-model-meta">
-            <div class="ollama-model-name">${esc(r.name)} <span style="font-weight:500;color:var(--text-dim);font-size:11.5px;">· ${esc(r.size)}</span></div>
+            ${r.badge ? `<div class="ollama-featured-badge">${esc(r.badge)}</div>` : ""}
+            <div class="ollama-model-name">${esc(r.title)} <span style="font-weight:500;color:var(--text-dim);font-size:11.5px;">· ${esc(r.size)}</span></div>
             <div class="ollama-model-desc">${esc(r.desc)}</div>
           </div>
           <div class="ollama-model-btns">
@@ -4894,6 +6777,8 @@ function paintSettingsChips() {
   document.querySelectorAll("[data-set-qual]").forEach((b) => b.classList.toggle("active", b.dataset.setQual === modalQuality));
   document.querySelectorAll("[data-set-ai]").forEach((b) => b.classList.toggle("active", b.dataset.setAi === modalAiProvider));
   document.getElementById("aiExtraFields").style.display = modalAiProvider === "builtin" ? "none" : "flex";
+  const bHint = document.getElementById("aiBuiltinHint");
+  if (bHint) bHint.classList.toggle("hidden", modalAiProvider !== "builtin");
   document.getElementById("ollamaManager").style.display = modalAiProvider === "ollama" ? "flex" : "none";
   document.getElementById("aiUrlModelRow").style.display = modalAiProvider === "ollama" ? "none" : "flex";
   document.getElementById("setAiApiKey").style.display = (modalAiProvider === "gemini" || modalAiProvider === "openai") ? "" : "none";
@@ -4901,6 +6786,90 @@ function paintSettingsChips() {
   if (modalAiProvider === "ollama") refreshOllamaManager();
   else stopOllamaPolling();
 }
+
+async function openSettingsModal(focusAi = false) {
+  document.getElementById("setToken").value = state.config.token || "";
+  modalTheme = state.config.theme || "dark";
+  modalQuality = state.config.quality || "flac";
+  modalAiProvider = focusAi && (state.config.aiProvider || "builtin") === "builtin" ? "ollama" : (state.config.aiProvider || "builtin");
+  document.getElementById("setDiscordRpc").checked = state.config.discordRpc !== false;
+  const dcLyrEl = document.getElementById("setDiscordLyrics");
+  if (dcLyrEl) dcLyrEl.checked = state.config.discordLyrics !== false;
+  document.getElementById("setDiscordClientId").value = state.config.discordClientId || "";
+  document.getElementById("setMinimizeTray").checked = state.config.minimizeToTray !== false;
+  const autoContEl = document.getElementById("setAutoContinueWave");
+  if (autoContEl) autoContEl.checked = state.config.autoContinueWave !== false;
+  document.getElementById("setLlmUrl").value = state.config.localLlmUrl || "http://127.0.0.1:11434";
+  document.getElementById("setLlmModel").value = state.config.localLlmModel || "";
+  document.getElementById("setAiApiKey").value = state.config.aiApiKey || "";
+  const aiSynEl = document.getElementById("setAiSynthesis");
+  if (aiSynEl) aiSynEl.checked = state.config.aiSynthesis !== false;
+  document.getElementById("aiTestResult").textContent = "";
+  const cf = Number(state.config.crossfadeSec || 0);
+  document.getElementById("setCrossfade").value = cf;
+  document.getElementById("setCrossfadeVal").textContent = cf > 0 ? `${cf} сек` : "Выкл";
+  document.getElementById("setGithubRepo").value = state.config.githubRepo || "";
+  document.getElementById("setAutoDownloadUpd").checked = state.config.autoDownloadUpdates !== false;
+  refreshUpdateUI();
+  paintSettingsChips();
+  const st = await window.zvukApp.getDiscordStatus().catch(() => ({ connected: false, message: "" }));
+  updateDiscordIndicator(st);
+  document.getElementById("settingsModal").classList.remove("hidden");
+  if (focusAi) {
+    const aiSec = document.getElementById("settingsAiSection");
+    if (aiSec) setTimeout(() => aiSec.scrollIntoView({ behavior: "smooth", block: "center" }), 60);
+  }
+}
+
+function dismissWelcomeModal() {
+  const wm = document.getElementById("welcomeModal");
+  if (wm) wm.classList.add("hidden");
+  state.config.welcomeSeen = true;
+  try { localStorage.setItem("zvuk_welcome_seen", "1"); } catch (e) {}
+  apiPost("/api/config", { welcomeSeen: true }).catch(() => {});
+}
+
+function maybeShowWelcomeModal() {
+  if (state.config.welcomeSeen || localStorage.getItem("zvuk_welcome_seen") === "1") return;
+  const wm = document.getElementById("welcomeModal");
+  if (wm) wm.classList.remove("hidden");
+}
+
+document.getElementById("aiStatusPill").addEventListener("click", () => openSettingsModal(true));
+document.getElementById("welcomeStartBtn").addEventListener("click", dismissWelcomeModal);
+document.getElementById("welcomeSetupAiBtn").addEventListener("click", () => {
+  dismissWelcomeModal();
+  openSettingsModal(true);
+});
+document.getElementById("welcomeModal").addEventListener("click", (e) => {
+  if (e.target.id === "welcomeModal") dismissWelcomeModal();
+});
+document.getElementById("closeLightboxBtn").addEventListener("click", () => document.getElementById("imageLightboxModal").classList.add("hidden"));
+document.getElementById("closeLyricsPreview").addEventListener("click", () => document.getElementById("lyricsPreviewModal").classList.add("hidden"));
+document.getElementById("lyricsPreviewModal").addEventListener("click", (e) => {
+  if (e.target.id === "lyricsPreviewModal") document.getElementById("lyricsPreviewModal").classList.add("hidden");
+});
+document.getElementById("lpPlayBtn").addEventListener("click", () => {
+  document.getElementById("lyricsPreviewModal").classList.add("hidden");
+  if (previewLyricsTrack) {
+    state.waveActive = false;
+    state.waveLabel = previewLyricsTrack.artists || "Трек";
+    playQueue([previewLyricsTrack], 0);
+  }
+});
+document.getElementById("imageLightboxModal").addEventListener("click", (e) => {
+  if (e.target.id === "imageLightboxModal") document.getElementById("imageLightboxModal").classList.add("hidden");
+});
+document.getElementById("lightboxCopyBtn").addEventListener("click", () => copyImageToClipboard(currentLightboxImg.url));
+document.getElementById("lightboxSaveBtn").addEventListener("click", () => saveImageFile(currentLightboxImg.url, currentLightboxImg.title));
+document.getElementById("lightboxImg").addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  openImageContextMenu(e.clientX, e.clientY, currentLightboxImg.url, currentLightboxImg.title);
+});
+document.getElementById("btnOpenRepoLink").addEventListener("click", () => {
+  const repo = (state.config.githubRepo || "yukicxz/zvuk-desktop").trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\/+$/, "") || "yukicxz/zvuk-desktop";
+  window.zvukApp.openExternal(`https://github.com/${repo}`);
+});
 
 document.querySelectorAll("[data-set-theme]").forEach((b) => {
   b.addEventListener("click", () => {
@@ -4918,29 +6887,7 @@ document.querySelectorAll("[data-set-ai]").forEach((b) => {
   b.addEventListener("click", () => { modalAiProvider = b.dataset.setAi; paintSettingsChips(); });
 });
 
-document.getElementById("btnSettings").addEventListener("click", async () => {
-  document.getElementById("setToken").value = state.config.token || "";
-  modalTheme = state.config.theme || "dark";
-  modalQuality = state.config.quality || "flac";
-  modalAiProvider = state.config.aiProvider || "builtin";
-  document.getElementById("setDiscordRpc").checked = state.config.discordRpc !== false;
-  document.getElementById("setDiscordClientId").value = state.config.discordClientId || "";
-  document.getElementById("setMinimizeTray").checked = state.config.minimizeToTray !== false;
-  document.getElementById("setLlmUrl").value = state.config.localLlmUrl || "http://127.0.0.1:11434";
-  document.getElementById("setLlmModel").value = state.config.localLlmModel || "";
-  document.getElementById("setAiApiKey").value = state.config.aiApiKey || "";
-  document.getElementById("aiTestResult").textContent = "";
-  const cf = Number(state.config.crossfadeSec || 0);
-  document.getElementById("setCrossfade").value = cf;
-  document.getElementById("setCrossfadeVal").textContent = cf > 0 ? `${cf} сек` : "Выкл";
-  document.getElementById("setGithubRepo").value = state.config.githubRepo || "";
-  document.getElementById("setAutoDownloadUpd").checked = state.config.autoDownloadUpdates !== false;
-  refreshUpdateUI();
-  paintSettingsChips();
-  const st = await window.zvukApp.getDiscordStatus();
-  updateDiscordIndicator(st);
-  document.getElementById("settingsModal").classList.remove("hidden");
-});
+document.getElementById("btnSettings").addEventListener("click", () => openSettingsModal(false));
 document.getElementById("btnInstallOllama").addEventListener("click", async () => {
   await apiPost("/api/ollama/install", {});
   showToast("Запущена установка Ollama...");
@@ -4987,19 +6934,21 @@ document.getElementById("closeSettingsModal").addEventListener("click", closeSet
     settingsMouseDownOnBackdrop = false;
   });
 }
-document.getElementById("btnLogoutSettings").addEventListener("click", doLogout);
 document.getElementById("saveSettingsBtn").addEventListener("click", async () => {
   const payload = {
     token: document.getElementById("setToken").value.trim(),
     theme: modalTheme,
     quality: modalQuality,
     discordRpc: document.getElementById("setDiscordRpc").checked,
+    discordLyrics: document.getElementById("setDiscordLyrics") ? document.getElementById("setDiscordLyrics").checked : true,
     discordClientId: document.getElementById("setDiscordClientId").value.trim(),
     minimizeToTray: document.getElementById("setMinimizeTray").checked,
+    autoContinueWave: document.getElementById("setAutoContinueWave") ? document.getElementById("setAutoContinueWave").checked : true,
     aiProvider: modalAiProvider,
     localLlmUrl: document.getElementById("setLlmUrl").value.trim(),
     localLlmModel: document.getElementById("setLlmModel").value.trim(),
     aiApiKey: document.getElementById("setAiApiKey").value.trim(),
+    aiSynthesis: document.getElementById("setAiSynthesis") ? document.getElementById("setAiSynthesis").checked : true,
     crossfadeSec: Number(document.getElementById("setCrossfade").value || 0),
     githubRepo: document.getElementById("setGithubRepo").value.trim(),
     autoDownloadUpdates: document.getElementById("setAutoDownloadUpd").checked,
@@ -5007,13 +6956,18 @@ document.getElementById("saveSettingsBtn").addEventListener("click", async () =>
   try {
     const res = await apiPost("/api/config", payload);
     state.config = res.config;
+    updateAiStatusPill();
     window.zvukApp.updateAppSettings({
       discordRpc: payload.discordRpc,
       discordClientId: payload.discordClientId,
       minimizeToTray: payload.minimizeToTray,
     });
     document.getElementById("btnQuality").textContent = payload.quality.toUpperCase();
-    document.getElementById("settingsModal").classList.add("hidden");
+    closeSettingsModal();
+    syncPresence();
+    if (["home", "search", "artist", "profile"].includes(state.currentView.type)) {
+      renderCurrentView(document.getElementById("mainContent")?.scrollTop || 0);
+    }
     showToast("Настройки сохранены");
   } catch (e) {
     showToast("Ошибка: " + e.message);
@@ -5092,7 +7046,7 @@ function paintUpdateState(st) {
         bSub.textContent = st.releaseName || "Новая версия Звук Desktop готова к загрузке";
       } else if (st.state === "downloading") {
         bTitle.textContent = `Загрузка обновления v${st.latestVersion} · ${st.percent || 0}%`;
-        bSub.textContent = st.totalMb ? `${st.downloadedMb} / ${st.totalMb} МБ (в фоне)` : "Идёт загрузка в фоне...";
+        bSub.textContent = st.totalMb ? `${st.downloadedMb} / ${st.totalMb} МБ` : "Идёт загрузка...";
         bBarFill.style.width = `${st.percent || 0}%`;
       } else if (st.state === "ready") {
         bTitle.textContent = `Обновление v${st.latestVersion} готово!`;

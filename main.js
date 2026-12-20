@@ -162,6 +162,8 @@ function createWindow() {
     if (!isQuitting && minimizeToTray) {
       e.preventDefault();
       mainWindow.hide();
+      // Immediately unload local LLM from RAM when minimized to tray (0 MB LLM RAM / 0% CPU in background!)
+      fetch(`http://127.0.0.1:${BACKEND_PORT}/api/ai/unload`, { method: "POST" }).catch(() => {});
     }
   });
 }
@@ -282,28 +284,31 @@ function initDiscordRPC() {
   rpcTimer = setInterval(tryConnect, 25000);
 }
 
-function updateDiscordPresence(state) {
-  lastPresenceState = state;
-  if (tray) {
-    if (state && state.title) {
-      tray.setToolTip(`${state.playing ? "▶" : "⏸"} ${state.artists} — ${state.title}`);
-    } else {
-      tray.setToolTip("Звук Desktop");
-    }
-  }
+let lastRpcSentAt = 0;
+let lastRpcTrackKey = "";
+let rpcDeferredTimer = null;
+
+function sendDiscordActivityNow(state) {
   if (!rpcEnabled || !rpcReady || !rpcClient) return;
   try {
     if (!state || !state.title) {
+      lastRpcTrackKey = "";
       rpcClient.clearActivity().catch(() => {});
       return;
     }
+    const lyric = state.playing && state.lyricLine ? String(state.lyricLine).trim() : "";
+    const titleStr = String(state.title);
+    const artistsStr = String(state.artists || "Звук");
+    const albumStr = String(state.album || "Звук Desktop");
+    // status_display_type: 2 -> shows `details` (track name) in bold when hovering profile in a channel instead of generic "Звук"
     const activity = {
-      type: 2, // Listening (как Spotify — "Слушает Звук" с прогресс-баром!)
-      details: String(state.title).slice(0, 128),
-      state: String(state.artists || "Звук").slice(0, 128),
+      type: 2,
+      status_display_type: 2,
+      details: (lyric ? `${titleStr} — ${artistsStr}` : titleStr).slice(0, 128),
+      state: (lyric ? `♪ ${lyric}` : artistsStr).slice(0, 128),
       assets: {
         large_image: state.cover || undefined,
-        large_text: String(state.album || "Звук Desktop").slice(0, 128),
+        large_text: (lyric && albumStr !== "Звук Desktop" ? `${albumStr} · Звук` : albumStr).slice(0, 128),
       },
       instance: false,
     };
@@ -315,8 +320,38 @@ function updateDiscordPresence(state) {
         end: Math.floor((startMs + state.duration * 1000) / 1000),
       };
     }
+    lastRpcSentAt = Date.now();
+    lastRpcTrackKey = `${titleStr}|${artistsStr}|${state.playing ? 1 : 0}`;
     rpcClient.request("SET_ACTIVITY", { pid: process.pid, activity }).catch(() => {});
   } catch (e) {}
+}
+
+function updateDiscordPresence(state) {
+  lastPresenceState = state;
+  if (tray) {
+    if (state && state.title) {
+      tray.setToolTip(`${state.playing ? "▶" : "⏸"} ${state.artists} — ${state.title}`);
+    } else {
+      tray.setToolTip("Звук Desktop");
+    }
+  }
+  if (!rpcEnabled || !rpcReady || !rpcClient) return;
+  if (rpcDeferredTimer) {
+    clearTimeout(rpcDeferredTimer);
+    rpcDeferredTimer = null;
+  }
+  const trackKey = state && state.title ? `${state.title}|${state.artists || ""}|${state.playing ? 1 : 0}` : "";
+  const isLyricOnlyUpdate = trackKey && trackKey === lastRpcTrackKey && !!state.lyricOnly;
+  const elapsed = Date.now() - lastRpcSentAt;
+  // Throttle pure lyric-line updates to every 3.5s so Discord never rate-limits SET_ACTIVITY
+  if (isLyricOnlyUpdate && elapsed < 3500) {
+    rpcDeferredTimer = setTimeout(() => {
+      rpcDeferredTimer = null;
+      if (lastPresenceState) sendDiscordActivityNow(lastPresenceState);
+    }, 3500 - elapsed);
+    return;
+  }
+  sendDiscordActivityNow(state);
 }
 
 ipcMain.on("window-control", (_e, action) => {
@@ -410,7 +445,7 @@ if (!gotLock) {
           const ref = hdrs.Referer || hdrs.referer || "";
           if (!ref || ref.startsWith("file:") || ref.includes("youtube.com") || ref.includes("youtube-nocookie.com")) {
             delete hdrs.referer;
-            hdrs.Referer = `http://127.0.0.1:${BACKEND_PORT}/`;
+            hdrs.Referer = "https://zvuk-desktop.app/";
           }
           callback({ requestHeaders: hdrs });
         }
